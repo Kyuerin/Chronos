@@ -10,6 +10,7 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 ## Hard rules
 - Main chunk is AT the 200-local-variable limit. Never add new top-level `local`s — put new state in existing tables: `farmExtras.STP`, `farmExtras.SAME`, `farmExtras.FC`, `FC.Q`, `tabs.NPC`.
 - Syntax check: load the whole file with Lua 5.1 `loadstring` (no lua.exe here: use Python `py` + the `lupa` package's `lua51`). The only expected error is the Luau `continue` line (`if os.clock() - lastPrompt < 1 then continue end`).
+- Sections are top-level `do ... end -- section` blocks: a `local` inside one (e.g. `farmCropBox`, `updateFarmButtons` in the farm block 2553–5001) is NOT visible from another — it reads as a nil global at runtime and the syntax check won't catch it. Share through tables (`farmExtras.cropBox`, `farmExtras.updateButtons`).
 - Features share the character via `Scheduler.acquire(name, timeout)` / `release` / `Scheduler.priority` (Shards take priority).
 
 ## Inspector workflow (how to get game data)
