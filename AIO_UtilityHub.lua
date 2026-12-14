@@ -1047,6 +1047,20 @@ AIOHUB.on(zoneSafeBtn.MouseButton1Click, function()
     updateModeButton()
 end)
 
+-- UNDERWATER preset: the sea floor (Shipwreck, Reef Boulder, sunken stuff first, then corals); click again for land
+AIOHUB.on(newZoneButton("Preset: Underwater", -110, 424).MouseButton1Click, function()
+    if zoneTargetInput.Text:find("Shipwreck", 1, true) then
+        zoneTargetInput.Text = "Basalt, Stone, Boulder, Granite, Marble, Geode, Deepslate Boulder, Deepslate Pillar, Deepslate Rock"
+        zonePriorityInput.Text = "Marble, Deepslate Pillar"
+        log("Zone", "Targets: land / cave", "ok")
+    else
+        zonePriorityInput.Text = "Shipwreck, Reef Boulder, Sunken Ruins, Sunken Anchor, Sunken Rowboat, Sunken Barrels"
+        zoneTargetInput.Text = "Shipwreck, Reef Boulder, Sunken Ruins, Sunken Anchor, Sunken Rowboat, Sunken Barrels, Golden Coral Reef, Glow Coral Reef, Bubble Coral Reef, Fire Coral Reef, Staghorn Coral Reef, Fan Coral Reef, Brain Coral Reef, Sun Coral Reef, Pink Coral Reef"
+        freeMode, teleportMode = true, true -- spread all over the sea: free roam + teleport
+        updateModeButton()
+        log("Zone", "Targets: underwater (Shipwreck > Reef Boulder > sunken > corals), Free Roam + Teleport", "ok")
+    end
+end)
 local zoneLegend = Instance.new("TextLabel")
 zoneLegend.Size = UDim2.new(1, 0, 0, 36)
 zoneLegend.Position = UDim2.new(0, 0, 0, 384)
@@ -1128,11 +1142,12 @@ local function inBounds(pos)
 end
 
 -- Target helpers (name-based model matching)
+-- name -> its place in the list (1 = first), so the priority list is ordered
 local function parseNames(text)
-    local set = {}
+    local set, n = {}, 0
     for name in string.gmatch(text, "[^,]+") do
         local trimmed = name:match("^%s*(.-)%s*$"):lower()
-        if trimmed ~= "" then set[trimmed] = true end
+        if trimmed ~= "" and not set[trimmed] then n = n + 1 set[trimmed] = n end
     end
     return set
 end
@@ -1582,6 +1597,8 @@ function startZoneMover()
                             if pos and inBounds(pos) then
                                 local dist = (myRoot.Position - pos).Magnitude
                                 if prioSet[target.Name:lower()] then
+                                    -- earlier in the priority list wins, then the nearest
+                                    dist = dist + (prioSet[target.Name:lower()] - 1) * 100000
                                     if dist < bestPrioDist then bestPrio, bestPrioDist = target, dist end
                                 elseif dist < bestAnyDist then
                                     bestAny, bestAnyDist = target, dist
