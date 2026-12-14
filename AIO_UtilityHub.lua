@@ -6876,8 +6876,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return list
     end
     function Q.rockKind(item)
-        local low = item:lower()
-        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        local raw = item:lower()
+        local low = raw:gsub("%s+rocks?$", "")
+        -- "Mossy Stones" -> mossy stone, "Basalt rocks" -> basalt
+        local tries = {raw, (raw:gsub("s$", "")), low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
         local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
         for _, m in ipairs(ores and ores:GetChildren() or {}) do
             local rt = tostring(m:GetAttribute("RockType") or m:GetAttribute("Ore") or ""):lower()
@@ -7287,6 +7289,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             end
                             if rk then ok = Q.doChop(q, t, rk, rcave, true)
                             else how = nil log("Quest", "Couldn't find rocks called '" .. item .. "'", "warn") end
+                        elseif verb == "pick" and w:find("present", 1, true) then
+                            -- Santa's presents: the Gifts feature picks them up when he flies over
+                            how = "gifts"
+                            Q.cant[key] = true
+                            Q.tried[key] = os.clock() + 600
+                            log("Quest", t.what .. ": picked up when Santa flies over (Gifts: on), waiting", "info")
                         elseif verb == "collect" and (w:find("produce", 1, true) or w:find("egg", 1, true) or w:find("milk", 1, true)) then
                             how = "pets"
                             Q.cant[key] = true
@@ -7311,6 +7319,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             how = "cook"
                             -- "Cook Snowman Cocoa" / "Cook 3 Snowman Cocoas"
                             local dish = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$") or t.what:match("^%s*%a+%s+(.-)%s*$")
+                            -- drop "plates of" / "bowls of" / "a" ..., then use the game's recipe name
+                            dish = (dish or ""):gsub("^%a+%s+of%s+", ""):gsub("^an?%s+", "")
+                            local fk, fname = Q.itemKind(dish)
+                            if fk == "food" then dish = fname end
                             ok = Q.startHelper("cook", q, t, dish)
                         elseif verb == "harvest" or verb == "plant" then
                             how = "farm"
@@ -7375,9 +7387,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, q in ipairs(quests) do
             if not q.complete then
                 for _, t in ipairs(q.tasks) do
-                    -- tasks waiting on a timer (monster respawns...) don't hold up new quests
-                    local key = "t:" .. q.title .. ":" .. t.what
-                    if not t.done and not Q.cant[key] and (Q.tried[key] or 0) < os.clock() then n = n + 1 end
+                    -- every unfinished task counts (even one waiting on monster respawns): finish
+                    -- what you have before taking new quests. Only tasks the hub can't do are left out.
+                    if not t.done and not Q.cant["t:" .. q.title .. ":" .. t.what] then n = n + 1 end
                 end
             end
         end
