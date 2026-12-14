@@ -6411,7 +6411,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- opts: {side = want a side quest, friend = want a friendship quest}
     function Q.pick(choices, opts, used)
         local c
-        if opts.words then c = Q.find(choices, opts.words, used) if c then return c, "task" end end
+        if opts.words then
+            for _, w in ipairs(opts.words) do
+                for _, ch in ipairs(choices) do
+                    if ch.text:find(w, 1, true) and not used[ch.text] then return ch, "task" end
+                end
+            end
+        end
         c = Q.find(choices, Q.TURNIN) or Q.find(choices, Q.ACCEPT)
         if c then return c, "turnin/accept" end
         local extra = Q.words(Q.pickBox)
@@ -6458,7 +6464,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not pr then log("Quest", "Couldn't find " .. name .. "'s Talk prompt", "warn") return nil end
         Q.goTo(pr)
         local _, hum = X.getMyRoot()
-        if hum then hum:UnequipTools() end
+        if hum and not opts.keepTool then hum:UnequipTools() end
+        if opts.equip and hum then hum:EquipTool(opts.equip) AIOHUB.wait(0.3) end
         FC.fire(pr)
         local t0, picked, gone = os.clock(), nil, 0
         local used, got = {}, {}
@@ -7099,6 +7106,141 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil, item
     end
+    -- ---------- MEALS FOR FRIENDS (Friends panel "Meal: ready!") ----------
+    -- BondConfig.Friends[key] (NPC model attr "Dialogue"), last meal time in Data.Bonds (BondConfig.Decode).Meal[key],
+    -- ready again after BondConfig.MealEvery. Hold a dish + "Here, have some food!".
+    Q.RANK = {Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5, Mythic = 6, Event = 6}
+    function Q.mealReady()
+        local bc = Q.meta("BondConfig")
+        if not bc then return {} end
+        local data = player:FindFirstChild("Data")
+        local bv = data and data:FindFirstChild("Bonds")
+        local okD, bonds = pcall(bc.Decode, bv and bv.Value)
+        if not okD or type(bonds) ~= "table" then bonds = {} end
+        local meals = type(bonds.Meal) == "table" and bonds.Meal or {}
+        local every = tonumber(bc.MealEvery) or 21600
+        local now = workspace:GetServerTimeNow()
+        local out = {}
+        local npcs = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("NPCs")
+        for _, m in ipairs(npcs and npcs:GetChildren() or {}) do
+            local key = m:GetAttribute("Dialogue")
+            if type(key) == "string" and bc.Friends and bc.Friends[key] and (tonumber(meals[key]) or 0) + every <= now then
+                for _, d in ipairs(m:GetDescendants()) do
+                    if d:IsA("ProximityPrompt") and d.ActionText:lower():find("talk", 1, true) then
+                        table.insert(out, {name = d.ObjectText, key = key})
+                        break
+                    end
+                end
+            end
+        end
+        return out
+    end
+    -- what's in the bag: name -> count
+    function Q.bagCounts()
+        local c = {}
+        local _, _, char = X.getMyRoot()
+        for _, holder in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(holder and holder:GetChildren() or {}) do
+                if tl:IsA("Tool") then c[tl.Name] = (c[tl.Name] or 0) + (tonumber(tl:GetAttribute("Count")) or 1) end
+            end
+        end
+        return c
+    end
+    -- the rarest dish already in the bag (never burnt ones)
+    function Q.bestFood()
+        local best, br
+        local _, _, char = X.getMyRoot()
+        for _, holder in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(holder and holder:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl:GetAttribute("ItemKind") == "Food" and not tl.Name:find("^Burnt ") then
+                    local r = (Q.RANK[tostring(tl:GetAttribute("Rarity"))] or 0) + (tl.Name:find("^Golden ") and 0.5 or 0)
+                    if not br or r > br then best, br = tl, r end
+                end
+            end
+        end
+        return best, br or 0
+    end
+    -- the rarest dish you can cook from what's in the bag; golden version first (golden goods)
+    function Q.bestCookable(n)
+        local cc = Q.meta("CookingConfig")
+        if not cc then return nil end
+        local bag = Q.bagCounts()
+        local goldRarity = {}
+        for _, g in pairs(cc.GoldenDishes or {}) do
+            if type(g) == "table" and g.Name then goldRarity[g.Name] = g.Rarity end
+        end
+        Q.cookBad = Q.cookBad or {}
+        local list = {}
+        for _, r in pairs(cc.Recipes or {}) do
+            if type(r) == "table" and r.Name and type(r.Needs) == "table" then
+                local enough, golden = true, false
+                for _, need in ipairs(r.Needs) do
+                    local want = (tonumber(need.Count) or 1) * n
+                    if (bag[need.Name] or 0) < want then enough = false end
+                    if (bag["Golden " .. tostring(need.Name)] or 0) >= want then golden = true end
+                end
+                if enough then
+                    if golden and r.GoldenDish and not Q.cookBad[r.GoldenDish] then
+                        table.insert(list, {name = r.GoldenDish, rank = (Q.RANK[goldRarity[r.GoldenDish] or r.Rarity] or 0) + 0.5})
+                    end
+                    if not Q.cookBad[r.Name] then table.insert(list, {name = r.Name, rank = Q.RANK[r.Rarity] or 0}) end
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.rank > b.rank end)
+        return list
+    end
+    -- cook n of one dish at Florencia's stove; true if they came out
+    function Q.cookDish(name, n)
+        local before = Q.bagCounts()[name] or 0
+        FC.cookFail = nil
+        FC.recipeBox.Text = name
+        FC.dishBox.Text = tostring(n)
+        if Q.inCave() then Q.leaveCave() end
+        Q.travel("Cooking")
+        if not FC.cooking then FC.toggleCook() end
+        local t0 = os.clock()
+        while FC.cooking and not FC.cookFail and os.clock() - t0 < 25 * n + 30 do AIOHUB.wait(1) end
+        if FC.cooking then FC.toggleCook() end
+        AIOHUB.wait(0.5)
+        pcall(FC.closeResult)
+        return (Q.bagCounts()[name] or 0) > before
+    end
+    function Q.giveMeals()
+        local ready = Q.mealReady()
+        if #ready == 0 then return 0 end
+        local food, rank = Q.bestFood()
+        -- cook something rarer when the bag only has plain food (Mythic golden dishes first)
+        local cands = Q.bestCookable(#ready) or {}
+        if cands[1] and cands[1].rank > rank then
+            for i = 1, math.min(3, #cands) do
+                local c = cands[i]
+                if c.rank <= rank then break end
+                Q.info.Text = "Cooking " .. c.name .. " for " .. #ready .. " friend(s)..."
+                log("Quest", "Meals ready for " .. #ready .. " friend(s): cooking " .. c.name, "ok")
+                if Q.cookDish(c.name, #ready) then break end
+                Q.cookBad[c.name] = true -- locked / couldn't make it: try the next one
+                log("Quest", "Couldn't cook " .. c.name .. ", trying the next dish", "warn")
+            end
+            food, rank = Q.bestFood()
+        end
+        if not food then log("Quest", "Meals ready, but no dish to give (cook something first)", "warn") return 0 end
+        local given = 0
+        for _, f in ipairs(ready) do
+            if not (Q.on or Q.manual) then break end
+            local dish = Q.bestFood()
+            if not dish then break end
+            Q.info.Text = "Giving " .. dish.Name .. " to " .. f.name .. "..."
+            local dishName = dish.Name
+            Q.talk(f.name, {words = {"have some food"}, keepTool = true, equip = dish})
+            log("Quest", "Gave " .. dishName .. " to " .. f.name, "ok")
+            given = given + 1
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        return given
+    end
+
     -- ---------- ANIMAL PRODUCE: put the right animal in a pen, let it drop, take it back ----------
     -- ProduceConfig.Items: {Name="Scute", From="Turtle"}, {Name="Golden Scute", From="Turtle", Mutation="Blessed"}
     Q.penPets = Q.penPets or {} -- pets the hub placed: {id, pen, name, quest, task}
@@ -7576,6 +7718,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 Q.tried["in:" .. name] = os.clock() + 60
                 did = did + 1
             end
+        end
+        -- 1b) friends whose meal is ready: give them the rarest dish (cook it first if needed)
+        if (Q.on or Q.manual) and Q.friendOn and (Q.tried.meal or 0) < os.clock() then
+            Q.tried.meal = os.clock() + 300
+            local okM, n = pcall(Q.giveMeals)
+            if not okM then log("Quest", "Meals: " .. tostring(n), "err") elseif (n or 0) > 0 then did = did + 1 end
         end
         quests = Q.read()
         -- 2) work on unfinished tasks (fight in the cave, or hand off to fishing / cooking / farm)
