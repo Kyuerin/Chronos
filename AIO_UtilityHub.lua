@@ -7227,8 +7227,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     local pre = e.Name:match("^(%S+)")
                     local mat = ac.Materials and ac.Materials[pre]
                     if max > 0 and mat then
-                        table.insert(out, {kind = kind, id = e.Id, name = e.Name, max = max,
-                            left = math.floor(tonumber(e.Durability) or max), tier = tier[pre] or 99, mat = mat.Name})
+                        table.insert(out, {kind = kind, id = e.Id, name = e.Name, max = max, uses = tonumber(e.AnvilUses) or 0,
+                            left = math.floor(tonumber(e.Durability) or max), tier = tier[pre] or 99, mat = mat.Name, matKind = mat.Kind})
                     end
                 end
             end
@@ -7357,6 +7357,265 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         local st = Q.taskState(q, t)
         return did or not st or st.done
+    end
+
+    -- ---------- TOOL UPKEEP: repair worn tools at the Anvil, mine (cave > elevator) for the material ----------
+    -- materials live in Data.Ores / Data.Materials (JSON name -> count)
+    function Q.matCount(name, kind)
+        local ok, t = pcall(function()
+            return game:GetService("HttpService"):JSONDecode(player.Data[kind == "Ore" and "Ores" or "Materials"].Value)
+        end)
+        return ok and type(t) == "table" and math.floor(tonumber(t[name]) or 0) or 0
+    end
+    -- repair one tool at the Anvil; true if its durability went up
+    function Q.anvilFix(tl)
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        if Q.inCave() then Q.leaveCave() end
+        local pr
+        for _, d in ipairs((workspace:FindFirstChild("World") or workspace):GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.ActionText:lower():find("repair", 1, true) then pr = d break end
+        end
+        if not pr then log("Quest", "Upkeep: Anvil not found", "warn") return false end
+        Q.goTo(pr)
+        AIOHUB.wait(0.3)
+        local mods = loadGameModules and loadGameModules()
+        local rm = mods and mods.Remote
+        if rm then pcall(rm.Fire, "AnvilRepair", tl.kind, tl.id, tl.mat) end
+        AIOHUB.wait(1.2)
+        local now = Q.toolLeft(tl)
+        return now and now > tl.left or false
+    end
+    -- mine / chop until we have `want` of a material. Cave first, then the deep mine (elevator: better ores)
+    function Q.mineFor(mat, mkind, want, secs)
+        local t0 = os.clock()
+        secs = secs or 600
+        local function have() return Q.matCount(mat, mkind) end
+        if have() >= want then return true end
+        local wood = mat == "Wood"
+        local key = mat:lower():gsub("%s+ore$", "")
+        local function swingAt(tr, tool)
+            Q.standAtTree(tr)
+            AIOHUB.wait(0.2)
+            local tt = os.clock()
+            while (Q.on or Q.manual) and os.clock() - tt < 15 do
+                if not tr.model.Parent or (tonumber(tr.model:GetAttribute("HP")) or 1) <= 0 then break end
+                SH.swing(tool, tr.cf.Position - Vector3.new(0, tr.size.Y / 2 - 3, 0))
+                AIOHUB.wait(0.2)
+            end
+        end
+        if wood then
+            if Q.inCave() then Q.leaveCave() end
+            local bad = {}
+            while (Q.on or Q.manual) and os.clock() - t0 < secs and have() < want do
+                local axe = Q.axe()
+                if not axe then log("Quest", "Upkeep: no axe for Wood", "warn") return false end
+                local r, best, bd = X.getMyRoot(), nil, nil
+                for _, tr in ipairs(Q.trees()) do
+                    if tr.model.Parent and not bad[tr.model] then
+                        local d = r and (tr.cf.Position - r.Position).Magnitude or 0
+                        if not bd or d < bd then best, bd = tr, d end
+                    end
+                end
+                if not best then bad = {} AIOHUB.wait(3) else swingAt(best, axe) bad[best.model] = true end
+            end
+            return have() >= want
+        end
+        local function caveRocks(any)
+            local r = X.getMyRoot()
+            local out = {}
+            for _, rk in ipairs(Q.rocks()) do
+                local m = rk.model
+                local tag = (m.Name .. " " .. tostring(m:GetAttribute("RockType") or "") .. " " .. tostring(m:GetAttribute("Ore") or "")
+                    .. " " .. tostring(m:GetAttribute("Drop") or "")):lower()
+                local near = not r or (rk.cf.Position - r.Position).Magnitude < 600
+                if near and (any or mat == "Stone" or tag:find(key, 1, true)) then table.insert(out, rk) end
+            end
+            return out
+        end
+        for _, deep in ipairs({false, true, "any"}) do
+            if not (Q.on or Q.manual) or os.clock() - t0 > secs then break end
+            if not Q.goCave(deep and true or false) then break end
+            AIOHUB.wait(2)
+            local any = deep == "any" -- nothing with that name: mine everything down there (better stuff)
+            if #caveRocks(any) > 0 then
+                log("Quest", "Upkeep: mining for " .. mat .. " (" .. (deep and "deep mine" or "cave") .. ")", "info")
+                local bad, lt = {}, os.clock()
+                while (Q.on or Q.manual) and os.clock() - t0 < secs and os.clock() - lt < (any and 240 or 400) and have() < want do
+                    if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
+                    local pick = Q.pickaxe()
+                    if not pick then log("Quest", "Upkeep: no pickaxe", "warn") return false end
+                    local r, best, bd = X.getMyRoot(), nil, nil
+                    for _, rk in ipairs(caveRocks(any)) do
+                        if not bad[rk.model] then
+                            local d = r and (rk.cf.Position - r.Position).Magnitude or 0
+                            if not bd or d < bd then best, bd = rk, d end
+                        end
+                    end
+                    if not best then bad = {} AIOHUB.wait(3) else swingAt(best, pick) bad[best.model] = true end
+                end
+                if have() >= want then break end
+            end
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        log("Quest", "Upkeep: " .. mat .. " " .. have() .. "/" .. want, have() >= want and "ok" or "warn")
+        return have() >= want
+    end
+    -- your best tool of each kind under 300 durability (or under half for small ones): repair it
+    function Q.maintainTools()
+        local ac = Q.meta("AnvilConfig")
+        if not ac then return 0 end
+        Q.fixBad = Q.fixBad or {}
+        local best = {}
+        for _, tl in ipairs(Q.anvilTools({"Pickaxe", "Axe", "Sword", "Scythe"})) do
+            local b = best[tl.kind]
+            if not b or tl.tier > b.tier then best[tl.kind] = tl end
+        end
+        local fixed = 0
+        for _, kind in ipairs({"Pickaxe", "Axe", "Sword", "Scythe"}) do
+            local tl = best[kind]
+            if tl and (Q.on or Q.manual) and tl.left < math.min(300, tl.max * 0.5) and (Q.fixBad[tl.id] or 0) < os.clock() then
+                local units = math.max(1, math.min(tonumber(ac.MaxUnits) or 4, math.ceil((tl.max - tl.left) / (tl.max * (tonumber(ac.UnitShare) or 0.25)))))
+                Q.info.Text = "Upkeep: " .. tl.name .. " " .. tl.left .. "/" .. tl.max
+                log("Quest", "Upkeep: " .. tl.name .. " at " .. tl.left .. "/" .. tl.max .. ", repairing with " .. tl.mat, "info")
+                local ok = Q.matCount(tl.mat, tl.matKind) >= 1 and Q.anvilFix(tl)
+                if not ok then
+                    -- no material (or it didn't take): go get some, then try again
+                    if Q.mineFor(tl.mat, tl.matKind, units) then
+                        tl.left = Q.toolLeft(tl) or tl.left
+                        ok = Q.anvilFix(tl)
+                    end
+                end
+                if ok then
+                    fixed = fixed + 1
+                    log("Quest", "Upkeep: repaired " .. tl.name .. " (" .. tostring(Q.toolLeft(tl)) .. "/" .. tl.max .. ")", "ok")
+                else
+                    Q.fixBad[tl.id] = os.clock() + 1800
+                    log("Quest", "Upkeep: couldn't repair " .. tl.name .. " (need " .. tl.mat .. " / XP?), retry in 30 min", "warn")
+                end
+            end
+        end
+        return fixed
+    end
+
+    -- ---------- EAT: hold a dish and hold the mouse (ToolInput: Food = "Eat", EatTime 1.6s) ----------
+    function Q.foods(name)
+        local out = {}
+        local want = name and name:lower()
+        local _, _, char = X.getMyRoot()
+        for _, holder in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(holder and holder:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl:GetAttribute("ItemKind") == "Food" then
+                    local n = tl.Name:lower()
+                    if not want or n == want or n == want:gsub("s$", "") or n .. "s" == want then
+                        table.insert(out, {tool = tl, rank = (Q.RANK[tostring(tl:GetAttribute("Rarity"))] or 0)
+                            + (tl.Name:find("^Golden ") and 0.5 or 0) - (tl.Name:find("^Burnt ") and 5 or 0)})
+                    end
+                end
+            end
+        end
+        table.sort(out, function(a, b) return a.rank < b.rank end) -- cheapest first: never waste the rare ones
+        return out
+    end
+    function Q.eatTool(tool)
+        local root, hum, char = X.getMyRoot()
+        if not (root and hum) then return false end
+        if tool.Parent ~= char then hum:EquipTool(tool) AIOHUB.wait(0.4) end
+        local cam = workspace.CurrentCamera
+        local sp = cam and cam:WorldToViewportPoint(root.Position + root.CFrame.LookVector * 6)
+        local hubWas = mainFrame.Visible
+        mainFrame.Visible = false
+        pcall(function() tool:Activate() end)
+        if sp then VirtualInputManager:SendMouseButtonEvent(sp.X, sp.Y, 0, true, game, 0) end
+        AIOHUB.wait(2.4)
+        if sp then VirtualInputManager:SendMouseButtonEvent(sp.X, sp.Y, 0, false, game, 0) end
+        pcall(function() tool:Deactivate() end)
+        mainFrame.Visible = hubWas
+        AIOHUB.wait(0.6)
+        return true
+    end
+    function Q.doEat(q, t)
+        local what = (t.what:match("^%s*%a+%s+(.-)%s*$") or ""):gsub("^%d+%s+", "")
+        local lw = what:lower()
+        local generic = lw == "" or lw:find("dish", 1, true) or lw:find("food", 1, true) or lw:find("meal", 1, true)
+            or lw:find("something", 1, true) or lw:find("^any")
+        local name = nil
+        if not generic then
+            local k, b = Q.itemKind(what)
+            name = k == "food" and b or what
+        end
+        for _ = 1, 3 do
+            if not (Q.on or Q.manual) then break end
+            local st = Q.taskState(q, t)
+            if not st or st.done then return true end
+            local f = Q.foods(name)[1]
+            if not f then
+                -- cook one: the named dish, or the cheapest thing we can make
+                local dish = name
+                if not dish then
+                    local list = Q.bestCookable(1) or {}
+                    for i = #list, 1, -1 do if not list[i].name:find("^Golden ") then dish = list[i].name break end end
+                end
+                if not dish then log("Quest", "Eat: no food in your bag and nothing to cook", "warn") return false end
+                local miss, short, nk = Q.missingFor(dish, 1)
+                if miss then return Q.fetchItem(q, t, miss, short, nk) end
+                Q.info.Text = "Cooking " .. dish .. " to eat..."
+                Q.cookDish(dish, 1)
+                f = Q.foods(name or dish)[1]
+                if not f then log("Quest", "Eat: couldn't cook " .. dish .. (FC.cookFail and (" (" .. FC.cookFail .. ")") or ""), "warn") return false end
+            end
+            Q.info.Text = "Eating " .. f.tool.Name .. " for " .. q.title
+            log("Quest", "Eating " .. f.tool.Name .. " for " .. t.what, "info")
+            Q.eatTool(f.tool)
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        local st = Q.taskState(q, t)
+        return not st or st.done
+    end
+
+    -- ---------- MISSING INGREDIENTS: get it first (fish it / grow it / cook it), then cook ----------
+    function Q.missingFor(dish, n)
+        local cc = Q.meta("CookingConfig")
+        local bag = Q.bagCounts()
+        for _, r in pairs(cc and cc.Recipes or {}) do
+            if type(r) == "table" and type(r.Name) == "string" and r.Name:lower() == dish:lower() and type(r.Needs) == "table" then
+                for _, need in ipairs(r.Needs) do
+                    local want = (tonumber(need.Count) or 1) * (n or 1)
+                    local have = bag[need.Name] or 0
+                    if need.Kind == "Ore" or need.Kind == "Material" then have = math.max(have, Q.matCount(need.Name, need.Kind)) end
+                    if have < want then return need.Name, want - have, need.Kind end
+                end
+            end
+        end
+        -- the game told us ("Need 1 more Bamboo Shoot")
+        local cn = FC.cookNeed
+        if cn and cn.dish:lower() == dish:lower() and os.clock() - cn.at < 1800 and (bag[cn.name] or 0) < cn.have + cn.n then
+            return cn.name, cn.have + cn.n - (bag[cn.name] or 0)
+        end
+        return nil
+    end
+    function Q.fetchItem(q, t, name, short, nkind)
+        local have = Q.bagCounts()[name] or 0
+        local kind, base = Q.itemKind(name)
+        local tt = {what = t.what, left = short, done = false}
+        local ok
+        if nkind == "Ore" or nkind == "Material" then
+            ok = Q.mineFor(name, nkind, Q.matCount(name, nkind) + short)
+            return ok
+        elseif kind == "crop" then ok = Q.startHelper("farm", q, tt, base)
+        elseif kind == "food" then ok = Q.startHelper("cook", q, tt, base)
+        else
+            -- fish / sea ingredient (or unknown): fish until it shows up in the bag
+            kind = "fish"
+            ok = Q.startHelper("fish", q, tt)
+        end
+        if ok and Q.helper then
+            Q.helper.untilItem, Q.helper.untilCount = (kind ~= "fish" and base) or name, have + short
+            log("Quest", "Need " .. short .. " more " .. name .. " for " .. t.what .. ": " .. (kind == "fish" and "fishing" or kind == "crop" and "growing" or "cooking") .. " until I have it", "info")
+        end
+        return ok
     end
 
     -- ---------- BREED: two of the same (not Mythic) in a pen, fed the food you have most of ----------
@@ -8029,14 +8288,30 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     FC.cookFail = nil
                     still = false
                 end
-                local stuck = os.clock() - (h.moved or h.since) > 300
+                -- fetching an ingredient: done once it's in the bag (then the cook task runs again)
+                if h.untilItem then
+                    local c = Q.bagCounts()[h.untilItem] or 0
+                    if c ~= h.lastC then h.lastC, h.moved = c, os.clock() end
+                    if c >= h.untilCount then
+                        log("Quest", "Got " .. h.untilItem .. " (" .. c .. "), back to " .. h.task, "ok")
+                        Q.tried["t:" .. h.quest .. ":" .. h.task] = 0
+                        still = false
+                    end
+                end
+                -- cooking stopped on "Need N more X": go get X first
+                if h.kind == "cook" and not h.untilItem and FC.cookNeed and FC.cookNeed.at > h.since then
+                    log("Quest", "Cooking needs " .. FC.cookNeed.n .. " more " .. FC.cookNeed.name .. ", getting it", "info")
+                    Q.tried["t:" .. h.quest .. ":" .. h.task] = os.clock() + 3
+                    still = false
+                end
+                local stuck = os.clock() - (h.moved or h.since) > (h.untilItem and 900 or 300)
                 if stuck then
                     -- no progress in 5 min (missing ingredients, wrong spot...): try again later
                     Q.tried["t:" .. h.quest .. ":" .. h.task] = os.clock() + 900
                     log("Quest", "No progress on " .. h.task .. " for 5 min, moving on", "warn")
                 end
                 -- gone from the panel / done / stuck / running over 20 min: stop
-                if not still or stuck or os.clock() - h.since > 1200 or not (Q.on and Q.workOn) then Q.stopHelper() end
+                if not still or stuck or os.clock() - h.since > (h.untilItem and 2400 or 1200) or not (Q.on and Q.workOn) then Q.stopHelper() end
             end
         end
     end)
@@ -8064,12 +8339,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         elseif verb == "break" or verb == "mine" then
                             how = "chop"
                             local item = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$") or rest or ""
-                            local rk, rcave = Q.rockKind(item)
+                            local li = item:lower()
+                            local rk, rcave = nil, nil
+                            if li == "ore" or li == "ores" or li == "rock" or li == "rocks" or li:find("^any") or li == "" then
+                                -- "Mine 40 ore": go to the mines and mine everything there
+                                rk, rcave = "any", true
+                            else rk, rcave = Q.rockKind(item) end
                             if not rk and not Q.inCave() then
                                 -- cave rocks only load inside the cave: go look there
                                 if Q.goCave(false) then AIOHUB.wait(2) rk, rcave = Q.rockKind(item) end
                             end
-                            if rk then ok = Q.doChop(q, t, rk, rcave, true)
+                            if rk then ok = Q.doChop(q, t, rk ~= "any" and rk or nil, rcave, true)
                             else how = nil log("Quest", "Couldn't find rocks called '" .. item .. "'", "warn") end
                         elseif verb == "pick" and w:find("present", 1, true) then
                             -- Santa's presents: the Gifts feature picks them up when he flies over
@@ -8088,6 +8368,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if place:lower():find("cave", 1, true) then ok = Q.inCave() or Q.goCave(false)
                             else ok = Q.travel(place:gsub("^%l", string.upper)) end
                             AIOHUB.wait(2)
+                        elseif verb == "eat" then
+                            how = "eat"
+                            ok = Q.doEat(q, t)
                         elseif verb == "repair" then
                             how = "repair"
                             ok = Q.doRepair(q, t)
@@ -8110,7 +8393,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             dish = (dish or ""):gsub("^%a+%s+of%s+", ""):gsub("^an?%s+", "")
                             local fk, fname = Q.itemKind(dish)
                             if fk == "food" then dish = fname end
-                            ok = Q.startHelper("cook", q, t, dish)
+                            local miss, short, nk = Q.missingFor(dish, math.max(1, t.left or 1))
+                            if miss then ok = Q.fetchItem(q, t, miss, short, nk)
+                            else ok = Q.startHelper("cook", q, t, dish) end
                         elseif verb == "harvest" or verb == "plant" then
                             how = "farm"
                             -- "Harvest 5 Cranberries" -> Cranberry (the game's crop name)
@@ -8145,7 +8430,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             how = kind or "?"
                             if kind == "fish" then ok = Q.startHelper("fish", q, t)
                             elseif kind == "crop" then ok = Q.startHelper("farm", q, t, base)
-                            elseif kind == "food" then ok = Q.startHelper("cook", q, t, base) end
+                            elseif kind == "food" then
+                                local miss, short, nk = Q.missingFor(base, math.max(1, t.left or 1))
+                                if miss then ok = Q.fetchItem(q, t, miss, short, nk)
+                                else ok = Q.startHelper("cook", q, t, base) end
+                            end
                         end
                         if ok then return true end
                         -- can't do this one (yet): don't retry for a while
@@ -8223,6 +8512,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             Q.tried.meal = os.clock() + 300
             local okM, n = pcall(Q.giveMeals)
             if not okM then log("Quest", "Meals: " .. tostring(n), "err") elseif (n or 0) > 0 then did = did + 1 end
+        end
+        -- 1c) tool upkeep: repair worn tools (mine for the material if needed), every 10 min
+        if (Q.on or Q.manual) and Q.workOn and (Q.tried.upkeep or 0) < os.clock() then
+            Q.tried.upkeep = os.clock() + 600
+            local okU, n = pcall(Q.maintainTools)
+            if not okU then log("Quest", "Upkeep: " .. tostring(n), "err") elseif (n or 0) > 0 then did = did + 1 end
         end
         quests = Q.read()
         -- 2) work on unfinished tasks (fight in the cave, or hand off to fishing / cooking / farm)
@@ -8505,6 +8800,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 AIOHUB.delay(0.2, function()
                     local t = d.Parent and d.Text:gsub("<[^>]->", "") or ""
                     if t ~= "" then TR.add("POPUP", t) end
+                    local n, item = t:match("^Need (%d+) more (.-)%s*$")
+                    if n and FC.recipeBox then
+                        FC.cookNeed = {dish = FC.recipeBox.Text, name = item, n = tonumber(n), at = os.clock(),
+                            have = (FC.Q and FC.Q.bagCounts and FC.Q.bagCounts()[item]) or 0}
+                    end
                 end)
             end
         end)
