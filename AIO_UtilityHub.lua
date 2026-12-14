@@ -7232,7 +7232,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not dish then break end
             Q.info.Text = "Giving " .. dish.Name .. " to " .. f.name .. "..."
             local dishName = dish.Name
-            Q.talk(f.name, {words = {"have some food"}, keepTool = true, equip = dish})
+            Q.talk(f.name, {words = {"have some food", "this is for you"}, keepTool = true, equip = dish})
             log("Quest", "Gave " .. dishName .. " to " .. f.name, "ok")
             given = given + 1
         end
