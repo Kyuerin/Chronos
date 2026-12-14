@@ -2719,6 +2719,9 @@ local function updateFarmButtons()
         farmStatus.TextColor3 = Color3.fromRGB(150, 150, 150)
     end
 end
+-- the Quests page (another scope) reaches the farm through these
+farmExtras.cropBox = farmCropBox
+farmExtras.updateButtons = updateFarmButtons
 
 local lastFarmStatus, lastFarmStatusTime = "", 0
 local function setFarmStatus(text)
@@ -6638,8 +6641,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if h.kind == "farm" then
             if farming then stopFarm() end
             -- put the farm settings back the way they were
-            if h.savedCrops then farmCropBox.Text = h.savedCrops end
-            if h.savedSame ~= nil then farmExtras.SAME.on = h.savedSame updateFarmButtons() end
+            if h.savedCrops then farmExtras.cropBox.Text = h.savedCrops end
+            if h.savedSame ~= nil then farmExtras.SAME.on = h.savedSame farmExtras.updateButtons() end
         end
         log("Quest", "Helper " .. h.kind .. " stopped (" .. h.task .. ")", "ok")
     end
@@ -6659,14 +6662,14 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local saved, savedSame
             if extra and extra ~= "" then
                 if farming then stopFarm() AIOHUB.wait(0.5) end
-                saved, savedSame = farmCropBox.Text, farmExtras.SAME.on
-                farmCropBox.Text = extra
+                saved, savedSame = farmExtras.cropBox.Text, farmExtras.SAME.on
+                farmExtras.cropBox.Text = extra
                 farmExtras.SAME.on = true
-                updateFarmButtons()
+                farmExtras.updateButtons()
             end
             if not farming then startFarm() end
             Q.helper = {kind = kind, quest = q.title, task = t.what, since = os.clock(), savedCrops = saved, savedSame = savedSame}
-            log("Quest", "Farming only " .. tostring(extra or farmCropBox.Text) .. " (same seed) for " .. q.title, "ok")
+            log("Quest", "Farming only " .. tostring(extra or farmExtras.cropBox.Text) .. " (same seed) for " .. q.title, "ok")
             return true
         else
             return false
@@ -6947,7 +6950,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- ==========================================
     local TR = {on = true, buf = {}, all = {}, size = 0, part = 1, folder = "TempusAeternum/Trace", keep = 10}
     FC.TR = TR
-    function TR.stamp() return os.date("%H:%M:%S") .. string.format(".%02d", math.floor((os.clock() % 1) * 100)) end
+    function TR.stamp() local t = tick() return os.date("%H:%M:%S", math.floor(t)) .. string.format(".%02d", math.floor((t % 1) * 100)) end
     function TR.add(kind, text)
         if not TR.on or not TR.file then return end
         local line = TR.stamp() .. "  " .. kind .. string.rep(" ", math.max(1, 7 - #kind)) .. tostring(text):gsub("[\r\n]+", " | ")
@@ -7032,7 +7035,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             tostring(Q.inCave and Q.inCave()), hum and math.floor(hum.Health) or "?", held and held.Name or "-",
             tostring(Q.on), tostring(Q.workOn), tostring(Q.boardLvl),
             Q.helper and (Q.helper.kind .. ":" .. Q.helper.task) or "-",
-            tostring(farming), farmCropBox.Text, tostring(farmExtras.SAME.on),
+            tostring(farming), farmExtras.cropBox.Text, tostring(farmExtras.SAME.on),
             tostring(FC.fishing), tostring(FC.cooking), FC.recipeBox.Text,
             tostring(Scheduler.owner), tostring(Scheduler.priority))
         return core, table.concat(qs, " || "), pos
