@@ -1663,7 +1663,7 @@ function startZoneMover()
                 end
 
                 local moving = false
-                AIOHUB.zonePin = nil
+                AIOHUB.zonePin, AIOHUB.zoneFace = nil, nil
 
                 if currentTarget then
                     local pos = getModelPos(currentTarget)
@@ -1671,15 +1671,30 @@ function startZoneMover()
                         if teleportMode then
                             zoneStatus.Text = "Zone: Teleport -> " .. currentTarget.Name
                             -- stand BESIDE the ore on its floor level (on top of big ones the swings miss)
+                            -- (long ones like Shipwrecks: go to the NEAREST point of the hull, not a circle around the center)
                             local okB, bcf, bsize = pcall(function() return currentTarget:GetBoundingBox() end)
-                            local half = (okB and bsize) and math.max(bsize.X, bsize.Z) / 2 or 2
-                            local floorY = (okB and bsize) and (bcf.Position.Y - bsize.Y / 2) or (pos.Y - 2)
-                            local flatV = Vector3.new(myRoot.Position.X - pos.X, 0, myRoot.Position.Z - pos.Z)
-                            local flatD = flatV.Magnitude
-                            local onTop = myRoot.Position.Y - floorY > 6 and flatD < half
-                            local dir = flatD > 0.5 and flatV.Unit or Vector3.new(1, 0, 0)
-                            local stand = Vector3.new(pos.X, floorY, pos.Z) + dir * (half + 1.5)
-                            if onTop or flatD > half + 5 or math.abs(myRoot.Position.Y - floorY) > 10 then
+                            if not (okB and bcf and bsize) then bcf, bsize = CFrame.new(pos), Vector3.new(4, 4, 4) end
+                            local floorY = bcf.Position.Y - bsize.Y / 2
+                            local hx, hz = bsize.X / 2, bsize.Z / 2
+                            local lp = bcf:PointToObjectSpace(myRoot.Position)
+                            local cx, cz = math.clamp(lp.X, -hx, hx), math.clamp(lp.Z, -hz, hz)
+                            local inside = math.abs(lp.X) < hx and math.abs(lp.Z) < hz
+                            local nx, nz = lp.X - cx, lp.Z - cz
+                            if inside then -- above/inside it: step out through the closest side
+                                if hx - math.abs(lp.X) < hz - math.abs(lp.Z) then
+                                    cx = (lp.X >= 0 and 1 or -1) * hx nx, nz = cx, 0
+                                else
+                                    cz = (lp.Z >= 0 and 1 or -1) * hz nx, nz = 0, cz
+                                end
+                            end
+                            local edge = bcf:PointToWorldSpace(Vector3.new(cx, 0, cz))
+                            local out = bcf:VectorToWorldSpace(Vector3.new(nx, 0, nz))
+                            out = Vector3.new(out.X, 0, out.Z)
+                            out = out.Magnitude > 0.01 and out.Unit or Vector3.new(1, 0, 0)
+                            local stand = Vector3.new(edge.X, floorY, edge.Z) + out * 1.5
+                            AIOHUB.zoneFace = Vector3.new(edge.X, myRoot.Position.Y, edge.Z)
+                            local off = Vector3.new(myRoot.Position.X - stand.X, 0, myRoot.Position.Z - stand.Z).Magnitude
+                            if inside or off > 3 or math.abs(myRoot.Position.Y - floorY) > 10 then
                                 teleportTo(stand)
                             end
                             -- underwater preset on: stay pinned there (the water would float us up out of reach)
@@ -1712,7 +1727,7 @@ function startZoneMover()
 
                 -- Always face the ore we're working on
                 if currentTarget then
-                    local facePos = getModelPos(currentTarget)
+                    local facePos = AIOHUB.zoneFace or getModelPos(currentTarget)
                     if facePos then faceTarget(myRoot, facePos) end
                 end
 
