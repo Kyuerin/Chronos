@@ -6681,7 +6681,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, m in ipairs(game:GetService("CollectionService"):GetTagged("Monster")) do
             if m:IsA("Model") and Q.alive(m) then
                 local n = Q.monsterName(m):lower()
-                if not want or n == want or n .. "s" == want or n .. "es" == want then
+                -- "Defeat 15 monsters": animals (Boar, Giant Boar, Wild Fowl) don't count, only cave monsters
+                local okName = (not want and not Q.LAND[n]) or n == want or n .. "s" == want or n .. "es" == want
+                if okName then
                     local ok, cf = pcall(m.GetPivot, m)
                     if ok then
                         local d = root and (cf.Position - root.Position).Magnitude or 0
