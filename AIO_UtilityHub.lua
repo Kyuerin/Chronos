@@ -5910,7 +5910,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not (fg and root and hum and hum.Health > 0) then
                 AIOHUB.wait(1)
             elseif Scheduler.acquire("Fishing", 0.1) then
-                home = home or root.CFrame
+                home = (FC.hoverConn and FC.sea) or home or root.CFrame -- the hover may have lifted the spot
                 -- something moved us (gifts, farm...): go back to the fishing spot
                 if (root.Position - home.Position).Magnitude > 8 then
                     root.AssemblyLinearVelocity = Vector3.zero
