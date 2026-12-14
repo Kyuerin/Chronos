@@ -5926,6 +5926,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             end
             if not entry then
                 FC.cookInfo.Text = "Recipe '" .. FC.recipeBox.Text .. "' isn't in the cookbook (check the spelling, or learn it first)."
+                FC.cookFail = "not in your cookbook / locked"
                 return false
             end
             -- scroll it into view, then click it
@@ -5943,11 +5944,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             end
             if not shownIs() then
                 FC.cookInfo.Text = "Couldn't select '" .. FC.recipeBox.Text .. "' (cookbook shows '" .. (shown and shown.Text or "?") .. "')."
+                FC.cookFail = "couldn't select it (locked?)"
                 return false
             end
         end
         local cook = right and FC.find(right, "CookSlot.Cook")
-        if not (cook and FC.vis(cook)) then FC.cookInfo.Text = "\"Cook it!\" button not found." return false end
+        if not (cook and FC.vis(cook)) then FC.cookInfo.Text = "\"Cook it!\" button not found." FC.cookFail = "no Cook button (locked recipe?)" return false end
         FC.clickGui(cook)
         return true
     end
@@ -6902,6 +6904,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
     -- ---------- SELL: Eino at the Sell Shop ----------
     function Q.doSell(q, t)
+        local key = "t:" .. q.title .. ":" .. t.what
+        if not Q.pickBox.Text:lower():find("allow sell", 1, true) then
+            Q.cant[key] = true
+            Q.tried[key] = os.clock() + 1800
+            log("Quest", "Skipping '" .. t.what .. "': selling is off (type 'allow sell' in Extra to let quests sell)", "warn")
+            return false
+        end
         Q.info.Text = "Selling for " .. q.title .. ": " .. t.what
         local before = Q.taskState(q, t)
         Q.talk("Eino", {words = {"sell", "yes", "sure", "deal", "confirm", "okay"}})
@@ -6982,6 +6991,31 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil, item
     end
+    -- pet produce (Scute, Duck Egg, Milk...): a bag tool with Produce=true, or in ProduceConfig
+    function Q.isProduce(item)
+        local low = item:lower()
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        local bp = player:FindFirstChildOfClass("Backpack")
+        for _, tl in ipairs(bp and bp:GetChildren() or {}) do
+            for _, n in ipairs(tries) do
+                if tl.Name:lower() == n and tl:GetAttribute("Produce") then return true end
+            end
+        end
+        local cfg = Q.meta("ProduceConfig")
+        local found = false
+        local function walk(tb, depth)
+            if found or depth > 3 or type(tb) ~= "table" then return end
+            for k, v in pairs(tb) do
+                local nm = type(k) == "string" and k or (type(v) == "table" and v.Name) or (type(v) == "string" and v)
+                if type(nm) == "string" then
+                    for _, n in ipairs(tries) do if nm:lower() == n then found = true return end end
+                end
+                walk(v, depth + 1)
+            end
+        end
+        walk(cfg, 0)
+        return found
+    end
     function Q.stopHelper()
         local h = Q.helper
         if not h then return end
@@ -7006,6 +7040,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not Q.inCave() or Q.leaveCave() then Q.travel("Fishing") end
             if not FC.fishing then FC.toggleFish() end
         elseif kind == "cook" then
+            FC.cookFail = nil
             if extra then FC.recipeBox.Text = extra end
             if t.left > 0 then FC.dishBox.Text = tostring(t.left) end
             if not Q.inCave() or Q.leaveCave() then Q.travel("Cooking") end
@@ -7113,6 +7148,15 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     end
                 end)
                 if count ~= h.count then h.count, h.moved = count, os.clock() end
+                -- the recipe is locked / not learned: give up on it (doesn't hold up new quests)
+                if h.kind == "cook" and FC.cookFail then
+                    local key = "t:" .. h.quest .. ":" .. h.task
+                    Q.tried[key] = os.clock() + 1800
+                    Q.cant[key] = true
+                    log("Quest", "Can't cook for " .. h.task .. ": " .. FC.cookFail, "warn")
+                    FC.cookFail = nil
+                    still = false
+                end
                 local stuck = os.clock() - (h.moved or h.since) > 300
                 if stuck then
                     -- no progress in 5 min (missing ingredients, wrong spot...): try again later
@@ -7190,6 +7234,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
                             local kind, base = Q.itemKind(item)
                             local tk, tcave = nil, nil
+                            if not kind and Q.isProduce(item) then
+                                kind, how = "produce", "pets"
+                                Q.cant[key] = true
+                                Q.tried[key] = os.clock() + 600
+                                log("Quest", t.what .. ": comes from your pets (Pets: ON collects their drops), waiting", "info")
+                            end
                             if not kind then tk, tcave = Q.treeKind(item) end
                             if tk then
                                 kind, how = "tree", "chop"
