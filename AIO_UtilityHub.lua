@@ -6603,11 +6603,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     function Q.itemKind(item)
         local low = item:lower()
         local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
-        -- the table's real key for a name, ignoring case
+        -- the game's lists are arrays of {Name = "Cranberry", ...} (or keyed by name): find the real name
         local function key(tbl, n)
             if type(tbl) ~= "table" then return nil end
-            for k in pairs(tbl) do
+            for k, v in pairs(tbl) do
                 if type(k) == "string" and k:lower() == n then return k end
+                if type(v) == "table" and type(v.Name) == "string" and v.Name:lower() == n then return v.Name end
             end
             return nil
         end
@@ -6617,14 +6618,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if k then return "fish", k end
             k = crops and key(crops.Crops, n)
             if k then return "crop", k end
-        end
-        if cook then
-            for _, n in ipairs(tries) do
-                for _, v in pairs(cook) do
-                    local k = key(v, n)
-                    if k then return "food", k end
-                end
-            end
+            k = cook and key(cook.Recipes, n)
+            if k then return "food", k end
         end
         return nil, item
     end
@@ -6736,8 +6731,14 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if crop:find("any", 1, true) then crop = "any" end
                             local kind, base = Q.itemKind(crop)
                             local name = kind == "crop" and base or nil
-                            if crop:find("any", 1, true) or crop == "crop" or crop == "crops" or crop == "seed" or crop == "seeds" then name = nil end
-                            ok = Q.startHelper("farm", q, t, name)
+                            local anyCrop = crop == "any" or crop == "crop" or crop == "crops" or crop == "seed" or crop == "seeds"
+                            if anyCrop then name = nil end
+                            if name or anyCrop then
+                                ok = Q.startHelper("farm", q, t, name)
+                            else
+                                -- don't farm whatever is in the Crops box for a crop we couldn't name
+                                log("Quest", "Couldn't match '" .. crop .. "' to a crop, skipping " .. t.what, "warn")
+                            end
                         elseif verb == "bring" or verb == "have" or verb == "get" then
                             local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
                             local kind, base = Q.itemKind(item)
