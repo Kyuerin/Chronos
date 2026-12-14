@@ -385,6 +385,7 @@ function Scheduler.othersWaiting(name)
 end
 
 local function log(category, msg, level)
+    if AIOHUB.trace then pcall(AIOHUB.trace, "LOG", tostring(category) .. " [" .. tostring(level or "info") .. "] " .. tostring(msg)) end
     local sink = findLogSink()
     if sink then
         pcall(sink, category, tostring(msg), level or "info")
@@ -6049,7 +6050,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     Q.workOn = true
     Q.workBtn = Q.on_(pButton("", 38, 114, 72))
     Q.on_(pLabel("Extra", -110, 146, 40, 26))
-    Q.pickBox = Q.on_(pBox("", -68, 146, 178, 26))
+    Q.pickBox = Q.on_(pBox("", -68, 146, 104, 26))
+    Q.traceBtn = Q.on_(pButton("", 40, 146, 70))
     Q.pickBox.PlaceholderText = "more answer words (optional)"
     Q.pickBox.TextXAlignment = Enum.TextXAlignment.Left
     Q.info = Q.on_(pLabel("Side quests: \"Any jobs for me?\". Friendship: \"How are you?\" > \"Can I help you with anything?\". Finished ones: \"Here's what you asked for!\".", -110, 176, 220, 44, 10))
@@ -6938,6 +6940,205 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if FC.quests.Visible and not Q.busy then pcall(function() Q.show(Q.read()) end) end
         end
     end)
+    -- ==========================================
+    -- TRACE RECORDER: writes what you and the hub do to TempusAeternum/Trace/trace_<date>.txt
+    -- (hub log lines, prompts you trigger, clicks + what was under the mouse, keys, tools,
+    -- dialogue lines/choices, game pop-ups, and a state snapshot whenever something changes)
+    -- ==========================================
+    local TR = {on = true, buf = {}, all = {}, size = 0, part = 1, folder = "TempusAeternum/Trace", keep = 10}
+    FC.TR = TR
+    function TR.stamp() return os.date("%H:%M:%S") .. string.format(".%02d", math.floor((os.clock() % 1) * 100)) end
+    function TR.add(kind, text)
+        if not TR.on or not TR.file then return end
+        local line = TR.stamp() .. "  " .. kind .. string.rep(" ", math.max(1, 7 - #kind)) .. tostring(text):gsub("[\r\n]+", " | ")
+        table.insert(TR.buf, line)
+    end
+    AIOHUB.trace = function(kind, text) TR.add(kind, text) end
+    function TR.newFile()
+        if type(writefile) ~= "function" then return false end
+        pcall(function() if type(makefolder) == "function" then makefolder("TempusAeternum") makefolder(TR.folder) end end)
+        TR.session = TR.session or os.date("%Y%m%d_%H%M%S")
+        TR.file = string.format("%s/trace_%s%s.txt", TR.folder, TR.session, TR.part > 1 and ("_part" .. TR.part) or "")
+        TR.all, TR.size = {}, 0
+        local head = "Tempus Aeternum trace  " .. os.date("%Y-%m-%d %H:%M:%S") .. "  place " .. tostring(game.PlaceId) .. "\n"
+        pcall(writefile, TR.file, head)
+        table.insert(TR.all, head)
+        TR.size = #head
+        -- keep only the newest sessions
+        if type(listfiles) == "function" and type(delfile) == "function" then
+            pcall(function()
+                local files = {}
+                for _, p in ipairs(listfiles(TR.folder)) do
+                    if tostring(p):match("trace_[%d_]+%.txt$") then table.insert(files, tostring(p)) end
+                end
+                table.sort(files)
+                for i = 1, #files - TR.keep do delfile(files[i]) end
+            end)
+        end
+        return true
+    end
+    -- write buffered lines (appendfile when the executor has it, else rewrite the file)
+    function TR.flush()
+        if #TR.buf == 0 or not TR.file then return end
+        local chunk = table.concat(TR.buf, "\n") .. "\n"
+        TR.buf = {}
+        if type(appendfile) == "function" and pcall(appendfile, TR.file, chunk) then
+            TR.size = TR.size + #chunk
+        else
+            table.insert(TR.all, chunk)
+            TR.size = TR.size + #chunk
+            pcall(writefile, TR.file, table.concat(TR.all))
+        end
+        -- roll over to a new part at ~2 MB
+        if TR.size > 2000000 then
+            TR.part = TR.part + 1
+            TR.newFile()
+        end
+    end
+    -- full path of a GUI object, short
+    function TR.path(o)
+        local parts = {}
+        local cur = o
+        while cur and cur ~= game and not cur:IsA("PlayerGui") and not cur:IsA("CoreGui") and #parts < 8 do
+            table.insert(parts, 1, cur.Name)
+            cur = cur.Parent
+        end
+        return table.concat(parts, ".")
+    end
+    function TR.textOf(o)
+        local t = (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) and o.Text or ""
+        if t == "" then
+            for _, d in ipairs(o:GetDescendants()) do
+                if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and d.Visible then t = d.Text break end
+            end
+        end
+        return (t:gsub("<[^>]->", ""))
+    end
+    -- state the hub cares about, one line; written when it changes (and every 30s anyway)
+    function TR.state()
+        local root = X.getMyRoot()
+        local _, hum = X.getMyRoot()
+        local pos = root and string.format("%d,%d,%d", math.floor(root.Position.X), math.floor(root.Position.Y), math.floor(root.Position.Z)) or "?"
+        local qs = {}
+        pcall(function()
+            for _, q in ipairs(Q.read()) do
+                local ts = {}
+                for _, t in ipairs(q.tasks) do table.insert(ts, t.what .. " " .. t.count) end
+                table.insert(qs, string.format("%s[%s]%s%s: %s", q.giver, q.kind, q.title, q.complete and " DONE" or "", table.concat(ts, "; ")))
+            end
+        end)
+        local held = player.Character and player.Character:FindFirstChildOfClass("Tool")
+        local core = string.format("cave=%s hp=%s tool=%s | quests=%s tasks=%s board=%s | helper=%s | farm=%s crops='%s' same=%s | fish=%s cook=%s recipe='%s' | sched=%s prio=%s",
+            tostring(Q.inCave and Q.inCave()), hum and math.floor(hum.Health) or "?", held and held.Name or "-",
+            tostring(Q.on), tostring(Q.workOn), tostring(Q.boardLvl),
+            Q.helper and (Q.helper.kind .. ":" .. Q.helper.task) or "-",
+            tostring(farming), farmCropBox.Text, tostring(farmExtras.SAME.on),
+            tostring(FC.fishing), tostring(FC.cooking), FC.recipeBox.Text,
+            tostring(Scheduler.owner), tostring(Scheduler.priority))
+        return core, table.concat(qs, " || "), pos
+    end
+    -- what you do --------------------------------------------------
+    AIOHUB.on(game:GetService("ProximityPromptService").PromptTriggered, function(pr, who)
+        if who == player then TR.add("PROMPT", pr.ObjectText .. " - " .. pr.ActionText .. "  (" .. TR.path(pr.Parent) .. ")") end
+    end)
+    AIOHUB.on(UserInputService.InputBegan, function(input, gp)
+        if not TR.on then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local p = input.Position
+            local pg = player:FindFirstChildOfClass("PlayerGui")
+            local hits = {}
+            pcall(function()
+                for _, o in ipairs(pg:GetGuiObjectsAtPosition(p.X, p.Y)) do
+                    if o.Visible and (o:IsA("GuiButton") or (o:IsA("TextLabel") and o.Text ~= "")) then
+                        table.insert(hits, TR.path(o) .. (TR.textOf(o) ~= "" and (" \"" .. TR.textOf(o):sub(1, 40) .. "\"") or ""))
+                        if #hits >= 2 then break end
+                    end
+                end
+            end)
+            TR.add("CLICK", string.format("%d,%d %s", math.floor(p.X), math.floor(p.Y), #hits > 0 and table.concat(hits, " / ") or "(world)"))
+        elseif input.UserInputType == Enum.UserInputType.Keyboard and not UserInputService:GetFocusedTextBox() then
+            TR.add("KEY", input.KeyCode.Name .. (gp and " (ui)" or ""))
+        end
+    end)
+    function TR.watchChar(char)
+        AIOHUB.on(char.ChildAdded, function(c) if c:IsA("Tool") then TR.add("EQUIP", c.Name) end end)
+        AIOHUB.on(char.ChildRemoved, function(c) if c:IsA("Tool") then TR.add("UNEQUIP", c.Name) end end)
+        local hum = char:WaitForChild("Humanoid", 5)
+        if hum then AIOHUB.on(hum.Died, function() TR.add("DIED", "character died") end) end
+    end
+    if player.Character then AIOHUB.spawn(TR.watchChar, player.Character) end
+    AIOHUB.on(player.CharacterAdded, function(c) TR.add("SPAWN", "respawned") AIOHUB.spawn(TR.watchChar, c) end)
+    -- game pop-ups ("New Quest: ...", "+5 Cranberry", "Quest complete") -------------
+    function TR.watchPopups()
+        local pg = player:FindFirstChildOfClass("PlayerGui")
+        local ov = pg and pg:FindFirstChild("OverlayGui")
+        local root = ov and ov:FindFirstChild("NotifyGui")
+        if not root then return false end
+        AIOHUB.on(root.DescendantAdded, function(d)
+            if d:IsA("TextLabel") then
+                AIOHUB.delay(0.2, function()
+                    local t = d.Parent and d.Text:gsub("<[^>]->", "") or ""
+                    if t ~= "" then TR.add("POPUP", t) end
+                end)
+            end
+        end)
+        return true
+    end
+    AIOHUB.spawn(function()
+        for _ = 1, 30 do if TR.watchPopups() then return end AIOHUB.wait(2) end
+    end)
+    -- the writer: dialogue + state snapshots, flush every 2s ---------------------------
+    AIOHUB.spawn(function()
+        local lastLine, lastChoices, lastCore, lastQuests, lastFull = "", "", "", "", 0
+        local lastPos = nil
+        while true do
+            AIOHUB.wait(0.5)
+            if TR.on then
+                if not TR.file then TR.newFile() end
+                pcall(function()
+                    -- dialogue
+                    local d = Q.dialogue()
+                    local open = Q.dialogueOpen()
+                    if open then
+                        local who = FC.find(d, "Column.Header.NpcName")
+                        local line = FC.find(d, "Column.Line")
+                        local lt = (who and who.Text or "?") .. ": " .. (line and line.Text:gsub("<[^>]->", "") or "")
+                        if lt ~= lastLine then lastLine = lt TR.add("SAY", lt) end
+                        local cs = {}
+                        for _, c in ipairs(Q.choices()) do table.insert(cs, "#" .. c.n .. " " .. c.text) end
+                        local ct = table.concat(cs, "  ")
+                        if ct ~= lastChoices and ct ~= "" then lastChoices = ct TR.add("CHOICES", ct) end
+                    elseif lastLine ~= "" then
+                        lastLine, lastChoices = "", ""
+                        TR.add("SAY", "(dialogue closed)")
+                    end
+                end)
+                if os.clock() - (TR.lastState or 0) > 2 then
+                    TR.lastState = os.clock()
+                    local ok, core, quests, pos = pcall(TR.state)
+                    if ok then
+                        local full = os.clock() - lastFull > 30
+                        if core ~= lastCore or full then lastCore = core TR.add("STATE", core .. "  pos=" .. pos) end
+                        if quests ~= lastQuests or full then lastQuests = quests TR.add("QUESTS", quests) end
+                        if full then lastFull = os.clock() end
+                        lastPos = pos
+                    end
+                    TR.flush()
+                end
+            end
+        end
+    end)
+    function TR.refresh()
+        Q.traceBtn.Text = TR.on and "Trace: ON" or "Trace: OFF"
+        Q.traceBtn.BackgroundColor3 = TR.on and Color3.fromRGB(120, 90, 40) or Color3.fromRGB(34, 39, 46)
+    end
+    AIOHUB.on(Q.traceBtn.MouseButton1Click, function()
+        TR.on = not TR.on
+        if TR.on then TR.add("TRACE", "on") else TR.flush() end
+        TR.refresh()
+    end)
+    TR.refresh()
+
     FC.npcTabs = {}
     function FC.showNpc(name)
         FC.quests.Visible = name == "Quests"

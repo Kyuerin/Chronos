@@ -16,6 +16,9 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 - In game, press **Numpad 0** (or PageDown) to save a GUI snapshot `GuiSnap_*.txt` (path/class/pos/size/text of all GUI + world labels) into the Solara workspace folder.
 - "Auto" capture snapshots fishing/cooking/quest stages automatically. "Meta" dumps ReplicatedStorage.Modules.Metadata into `GameMeta/`.
 
+## Trace (what went wrong)
+- Hub's Quests page "Trace: ON" (default on) writes `TempusAeternum/Trace/trace_<session>.txt` (keeps last 10, rolls at 2 MB). Lines: LOG (hub log), PROMPT, CLICK (+GUI under mouse), KEY, EQUIP, SAY/CHOICES (dialogue), POPUP (game notifications), STATE/QUESTS (snapshot when changed, every 30s anyway). Read the newest trace first when the user reports a problem.
+
 ## Game facts
 - Remotes: `Modules.Utility.RemoteManager.Fire("GardenPlant", seed, {{pen,cell}})`, `Fire("ProduceAction","Collect",pen,dropId)`.
 - Fishing: `PlayerGui.MainGui.FishingGui.Hook`, `.Reel.Track.Zone` / `.Fish`, `.Reel.Catch.Fill`.
