@@ -6686,18 +6686,39 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
 
     -- ---------- CHOP: axe + trees ----------
     -- trees are Models named "...Tree" (e.g. Workspace...Tree, a Union inside)
-    function Q.trees()
-        if Q.treeList and os.clock() - Q.treeTime < 30 then return Q.treeList end
+    -- trees: CollectionService tag "ChoppableTree" (attrs TreeKind, HP, Hits; cave ones have CaveKind).
+    -- Never your garden's fruit trees (they're under Visuals.GardenView / have a Crop attribute).
+    function Q.trees(kind)
+        if not kind and Q.treeList and os.clock() - Q.treeTime < 20 then return Q.treeList end
+        local inCave = Q.inCave()
         local list = {}
-        local world = workspace:FindFirstChild("World") or workspace
-        for _, d in ipairs(world:GetDescendants()) do
-            if d:IsA("Model") and d.Name:lower():match("tree$") and not d:FindFirstAncestorWhichIsA("Model") then
-                local ok, cf, size = pcall(d.GetBoundingBox, d)
-                if ok and size.Y > 6 then table.insert(list, {model = d, cf = cf, size = size}) end
+        for _, d in ipairs(game:GetService("CollectionService"):GetTagged("ChoppableTree")) do
+            local garden = d:GetAttribute("Crop") ~= nil or d:FindFirstAncestor("GardenView") ~= nil
+            local caveTree = d:GetAttribute("CaveKind") ~= nil
+            local tk = tostring(d:GetAttribute("TreeKind") or d.Name):lower()
+            local okKind = kind and tk == kind or (not kind and caveTree == (inCave and true or false))
+            if d.Parent and not garden and okKind then
+                local ok, cf, size
+                if d:IsA("Model") then ok, cf, size = pcall(d.GetBoundingBox, d)
+                elseif d:IsA("BasePart") then ok, cf, size = true, d.CFrame, d.Size end
+                if ok and cf then table.insert(list, {model = d, cf = cf, size = size}) end
             end
         end
-        Q.treeList, Q.treeTime = list, os.clock()
+        if not kind then Q.treeList, Q.treeTime = list, os.clock() end
         return list
+    end
+    function Q.treeKind(item)
+        local low = item:lower()
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        for _, d in ipairs(game:GetService("CollectionService"):GetTagged("ChoppableTree")) do
+            local tk = d:GetAttribute("TreeKind")
+            if tk and not d:GetAttribute("Crop") and not d:FindFirstAncestor("GardenView") then
+                for _, n in ipairs(tries) do
+                    if tostring(tk):lower() == n then return n, d:GetAttribute("CaveKind") ~= nil end
+                end
+            end
+        end
+        return nil
     end
     function Q.axe()
         local _, hum, char = X.getMyRoot()
@@ -6739,14 +6760,18 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil
     end
-    function Q.doChop(q, t)
-        if Q.inCave() then Q.leaveCave() end
+    function Q.doChop(q, t, kind, cave)
+        if cave then
+            if not Q.inCave() and not Q.goCave(false) then return false end
+            AIOHUB.wait(1)
+        elseif Q.inCave() then Q.leaveCave() end
         local axe = Q.axe()
         if not axe then log("Quest", "Chop: no axe in your bag", "warn") return false end
-        local trees = Q.trees()
+        local trees = Q.trees(kind)
         if #trees == 0 then log("Quest", "Chop: no trees found", "warn") return false end
         Q.info.Text = "Chopping for " .. q.title .. ": " .. t.what
         local bad, t0, hits = {}, os.clock(), 0
+        Q.chopMoved = false
         while (Q.on or Q.manual) and os.clock() - t0 < 600 do
             if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
             local st = Q.taskState(q, t)
@@ -6754,7 +6779,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             -- nearest tree we haven't given up on
             local r = X.getMyRoot()
             local best, bd
-            for _, tr in ipairs(Q.trees()) do
+            for _, tr in ipairs(Q.trees(kind)) do
                 if tr.model.Parent and not bad[tr.model] then
                     local d = r and (tr.cf.Position - r.Position).Magnitude or 0
                     if not bd or d < bd then best, bd = tr, d end
@@ -6773,7 +6798,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     if hits % 8 == 0 then
                         local s2 = Q.taskState(q, t)
                         if not s2 or s2.done then break end
-                        if s2.count ~= before then before, tt = s2.count, os.clock() end
+                        if s2.count ~= before then before, tt, Q.chopMoved = s2.count, os.clock(), true end
                     end
                 end
                 if os.clock() - tt >= 12 then bad[best.model] = true end
@@ -6782,8 +6807,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local _, hum = X.getMyRoot()
         if hum then hum:UnequipTools() end
         local st = Q.taskState(q, t)
-        log("Quest", t.what .. ": " .. (st and st.count or "done"), "ok")
-        return true
+        log("Quest", t.what .. ": " .. (st and st.count or "done") .. (Q.chopMoved and "" or " (no progress)"), Q.chopMoved and "ok" or "warn")
+        return Q.chopMoved or not st
     end
 
     -- ---------- HELPERS (fishing / cooking / farm run until the task's counter is full) ----------
@@ -7003,6 +7028,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         elseif verb == "bring" or verb == "have" or verb == "get" then
                             local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
                             local kind, base = Q.itemKind(item)
+                            local tk, tcave = nil, nil
+                            if not kind then tk, tcave = Q.treeKind(item) end
+                            if tk then
+                                kind, how = "tree", "chop"
+                                ok = Q.doChop(q, t, tk, tcave)
+                            end
                             how = kind or "?"
                             if kind == "fish" then ok = Q.startHelper("fish", q, t)
                             elseif kind == "crop" then ok = Q.startHelper("farm", q, t, base)
@@ -7427,14 +7458,14 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local myChar = player.Character
         for i, d in ipairs(world:GetDescendants()) do
             if i % 4000 == 0 then game:GetService("RunService").Heartbeat:Wait() end
-            if myChar and d:IsDescendantOf(myChar) then
+            if not d.Parent or (myChar and d:IsDescendantOf(myChar)) then
             elseif d:IsA("ProximityPrompt") then
                 add("PROMPT " .. short(d.ObjectText) .. " | " .. d.ActionText, TR.path(d.Parent) .. " " .. where(d.Parent:IsA("Attachment") and d.Parent.Parent or d.Parent) .. " hold=" .. d.HoldDuration)
             elseif d:IsA("Model") and not game:GetService("Players"):GetPlayerFromCharacter(d) then
                 local parent = d.Parent and short(TR.path(d.Parent)) or "?"
                 -- only top models (skip parts of a bigger model) unless they carry attributes
                 local a = attrs(d)
-                if not d.Parent:IsA("Model") or a ~= "" then
+                if d.Parent and (not d.Parent:IsA("Model") or a ~= "") then
                     add("MODEL " .. parent .. " > " .. short(d.Name), where(d) .. (a ~= "" and ("  " .. a) or ""))
                 end
             elseif (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) then
