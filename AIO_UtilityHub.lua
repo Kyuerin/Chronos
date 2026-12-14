@@ -1285,6 +1285,8 @@ function stopZoneMover()
     if not isWalking then return end
     isWalking = false
     if walkThread then task.cancel(walkThread) walkThread = nil end
+    AIOHUB.zonePin = nil
+    if AIOHUB.zonePinConn then AIOHUB.zonePinConn:Disconnect() AIOHUB.zonePinConn = nil end
 
     -- Stopped while floating at the safe spot: unfreeze and go back
     if retreatRoot then
@@ -1315,6 +1317,33 @@ function startZoneMover()
 
     isWalking = true
     AIOHUB.spawn(zoneMineLoop)
+    -- Underwater mining: hold the character in place beside the ore (no floating up) and kill the swim animation
+    AIOHUB.zonePin = nil
+    if AIOHUB.zonePinConn then AIOHUB.zonePinConn:Disconnect() end
+    AIOHUB.zonePinConn = AIOHUB.on(game:GetService("RunService").Heartbeat, function()
+        if not isWalking then
+            if AIOHUB.zonePinConn then AIOHUB.zonePinConn:Disconnect() AIOHUB.zonePinConn = nil end
+            return
+        end
+        local pin = AIOHUB.zonePin
+        if not pin or retreatRoot or zonePausedBy() then return end
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum then return end
+        root.AssemblyLinearVelocity = Vector3.zero
+        if (root.Position - pin).Magnitude > 0.75 then
+            root.CFrame = CFrame.new(pin) * (root.CFrame - root.CFrame.Position)
+        end
+        if hum:GetState() == Enum.HumanoidStateType.Swimming then
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+        local anim = hum:FindFirstChildOfClass("Animator")
+        for _, tr in ipairs(anim and anim:GetPlayingAnimationTracks() or {}) do
+            local id = (tr.Name .. " " .. (tr.Animation and (tr.Animation.Name .. " " .. tr.Animation.AnimationId) or "")):lower()
+            if id:find("swim", 1, true) or id:find("float", 1, true) or id:find("tread", 1, true) then tr:Stop(0) end
+        end
+    end)
     local STOP_DIST = 4        -- how close to get to the ore (flat distance)
     local TARGET_TIMEOUT = 25  -- seconds before skipping a stuck target
     local BLACKLIST_TIME = 20  -- seconds a skipped target is ignored
@@ -1634,14 +1663,28 @@ function startZoneMover()
                 end
 
                 local moving = false
+                AIOHUB.zonePin = nil
 
                 if currentTarget then
                     local pos = getModelPos(currentTarget)
                     if pos then
                         if teleportMode then
                             zoneStatus.Text = "Zone: Teleport -> " .. currentTarget.Name
-                            if (myRoot.Position - pos).Magnitude > 8 then
-                                teleportTo(pos)
+                            -- stand BESIDE the ore on its floor level (on top of big ones the swings miss)
+                            local okB, bcf, bsize = pcall(function() return currentTarget:GetBoundingBox() end)
+                            local half = (okB and bsize) and math.max(bsize.X, bsize.Z) / 2 or 2
+                            local floorY = (okB and bsize) and (bcf.Position.Y - bsize.Y / 2) or (pos.Y - 2)
+                            local flatV = Vector3.new(myRoot.Position.X - pos.X, 0, myRoot.Position.Z - pos.Z)
+                            local flatD = flatV.Magnitude
+                            local onTop = myRoot.Position.Y - floorY > 6 and flatD < half
+                            local dir = flatD > 0.5 and flatV.Unit or Vector3.new(1, 0, 0)
+                            local stand = Vector3.new(pos.X, floorY, pos.Z) + dir * (half + 1.5)
+                            if onTop or flatD > half + 5 or math.abs(myRoot.Position.Y - floorY) > 10 then
+                                teleportTo(stand)
+                            end
+                            -- underwater preset on: stay pinned there (the water would float us up out of reach)
+                            if zoneTargetInput.Text:find("Shipwreck", 1, true) then
+                                AIOHUB.zonePin = stand + Vector3.new(0, 3, 0)
                             end
                         else
                             zoneStatus.Text = "Zone: Walking to " .. currentTarget.Name
