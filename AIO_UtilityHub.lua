@@ -6741,7 +6741,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local base = tr.cf.Position - Vector3.new(0, tr.size.Y / 2, 0)
         local flat = Vector3.new(r.Position.X - base.X, 0, r.Position.Z - base.Z)
         local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
-        local spot = base + dir * 4 + Vector3.new(0, 3, 0)
+        local rad = tonumber(tr.model:GetAttribute("TreeRadius")) or 1
+        local spot = base + dir * math.clamp(rad * 2 + 2, 2.5, 5) + Vector3.new(0, 3, 0)
         -- find the ground under the spot
         local rp = RaycastParams.new()
         rp.FilterDescendantsInstances = {player.Character, tr.model}
@@ -6790,18 +6791,19 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 AIOHUB.wait(0.3)
                 local before, tt = st.count, os.clock()
                 -- swing until the counter moves; give up on this tree after 12s without progress
-                while (Q.on or Q.manual) and os.clock() - tt < 12 do
+                while (Q.on or Q.manual) and os.clock() - tt < 8 do
                     axe = Q.axe() or axe
                     SH.swing(axe, best.cf.Position - Vector3.new(0, best.size.Y / 2 - 3, 0))
                     hits = hits + 1
-                    AIOHUB.wait(0.25)
-                    if hits % 8 == 0 then
+                    AIOHUB.wait(0.2)
+                    if hits % 3 == 0 then
                         local s2 = Q.taskState(q, t)
                         if not s2 or s2.done then break end
-                        if s2.count ~= before then before, tt, Q.chopMoved = s2.count, os.clock(), true end
+                        -- wood came in: this tree is down, go to the next one now
+                        if s2.count ~= before then Q.chopMoved = true break end
                     end
                 end
-                if os.clock() - tt >= 12 then bad[best.model] = true end
+                bad[best.model] = true
             end
         end
         local _, hum = X.getMyRoot()
@@ -7182,6 +7184,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         Q.stopHelper()
                         AIOHUB.wait(1.5)
                     end
+                    local passStart = os.clock()
                     if Q.helper then
                         pcall(Q.pass) -- only refreshes the list while a helper runs
                     elseif Scheduler.acquire("Quests", 60, function(owner) Q.info.Text = "Waiting for " .. tostring(owner) .. "..." end) then
@@ -7189,8 +7192,15 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         if not ok then Q.busy = false log("Quest", "Error: " .. tostring(err), "err") end
                         Scheduler.release("Quests")
                     end
+                    -- a pass that did something (took a while) -> next one right away;
+                    -- otherwise wait up to 20s, but wake as soon as a quest is ready to hand in
                     local t0 = os.clock()
-                    while Q.on and os.clock() - t0 < 20 do AIOHUB.wait(0.5) end
+                    local idle = (Q.helper or os.clock() - passStart < 3) and 20 or 1
+                    while Q.on and os.clock() - t0 < idle do
+                        AIOHUB.wait(1)
+                        local okR, ready = pcall(function() return #Q.readyList(Q.read()) end)
+                        if okR and ready > 0 then break end
+                    end
                 end
             end)
         end
