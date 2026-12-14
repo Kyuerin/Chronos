@@ -5761,7 +5761,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local zone, fish = track and track:FindFirstChild("Zone"), track and track:FindFirstChild("Fish")
         if not (zone and fish) then return false end
         local held, lastZ, lastT = false, nil, os.clock()
-        local wrongWay = 0
+        local wrongWay, heldSince, flipped = 0, 0, false
         local t0 = os.clock()
         while FC.fishing and FC.vis(reel) and os.clock() - t0 < 60 do
             local now = os.clock()
@@ -5769,12 +5769,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local fcx = fish.AbsolutePosition.X + fish.AbsoluteSize.X / 2
             local dt = math.max(now - lastT, 1 / 120)
             local v = lastZ and (zc - lastZ) / dt or 0
-            -- learn the direction: holding but the bar keeps sliding the other way
-            if held and v * FC.dir < -40 then
-                wrongWay = wrongWay + 1
-                if wrongWay > 12 then
+            -- learn the direction: held for a while (past the bar's momentum), away from the
+            -- track ends, and it still slides the other way for half a second -> flip.
+            -- Once 2 fish came in without a flip, the direction is trusted and never flips again.
+            local tx, tw = track.AbsolutePosition.X, track.AbsoluteSize.X
+            local nearEdge = tw > 0 and (zc - tx < tw * 0.12 or tx + tw - zc < tw * 0.12)
+            if not FC.dirSure and held and now - heldSince > 0.35 and not nearEdge and v * FC.dir < -40 then
+                wrongWay = wrongWay + dt
+                if wrongWay > 0.5 then
                     FC.dir = -FC.dir
-                    wrongWay = 0
+                    wrongWay, flipped = 0, true
+                    FC.goodReels = 0
                     log("Fish", "Holding moves the bar the other way, flipped", "warn")
                 end
             elseif held then
@@ -5784,12 +5789,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local want = (fcx - predicted) * FC.dir > 0
             if want ~= held then
                 held = want
+                if held then heldSince = now end
                 FC.mouse(held)
             end
             lastZ, lastT = zc, now
             FC.RS.Heartbeat:Wait()
         end
         if held then FC.mouse(false) end
+        if not flipped then
+            FC.goodReels = (FC.goodReels or 0) + 1
+            if FC.goodReels >= 2 then FC.dirSure = true end
+        end
         return true
     end
 
@@ -6543,7 +6553,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not page then return false end
         local best
         for _, n in ipairs(Q.boardNotes(page)) do
-            if n.diff <= Q.boardLvl and (not best or n.crackles > best.crackles) then best = n end
+            Q.boardSkip = Q.boardSkip or {}
+            local today = os.date("%Y%m%d")
+            if n.diff <= Q.boardLvl and Q.boardSkip[n.title] ~= today and (not best or n.crackles > best.crackles) then best = n end
         end
         local took = false
         if best then
@@ -6557,7 +6569,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     if q.title == best.title then took = true end
                 end
                 if took then log("Quest", "Board: took " .. best.title .. " (" .. best.poster .. ")", "ok")
-                else log("Quest", "Board: couldn't take " .. best.title .. " (already one running / taken today?)", "warn") end
+                else
+                    Q.boardSkip[best.title] = os.date("%Y%m%d") -- "You already did that one today!": pick another next time
+                    log("Quest", "Board: couldn't take " .. best.title .. " (done today?), will try another", "warn")
+                end
             end
         else
             log("Quest", "Board: nothing at the chosen difficulty", "warn")
@@ -7260,8 +7275,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             how = "chop"
                             local item = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$") or rest or ""
                             local rk, rcave = Q.rockKind(item)
+                            if not rk and not Q.inCave() then
+                                -- cave rocks only load inside the cave: go look there
+                                if Q.goCave(false) then AIOHUB.wait(2) rk, rcave = Q.rockKind(item) end
+                            end
                             if rk then ok = Q.doChop(q, t, rk, rcave, true)
                             else how = nil log("Quest", "Couldn't find rocks called '" .. item .. "'", "warn") end
+                        elseif verb == "collect" and (w:find("produce", 1, true) or w:find("egg", 1, true) or w:find("milk", 1, true)) then
+                            how = "pets"
+                            Q.cant[key] = true
+                            Q.tried[key] = os.clock() + 600
+                            log("Quest", t.what .. ": your pets' drops count (Pets: ON collects them), waiting", "info")
                         elseif verb == "visit" then
                             how = "visit"
                             local place = (rest or ""):gsub("^the%s+", "")
