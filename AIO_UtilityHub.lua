@@ -5845,7 +5845,14 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         local function waterAt(p)
             local hit = workspace:Raycast(Vector3.new(p.X, center.Y + 60, p.Z), Vector3.new(0, -120, 0), rp)
-            return isWater(hit) and hit.Position or nil
+            if not isWater(hit) then return nil end
+            -- use the top of the water part (the ray can land inside it)
+            local inst = hit.Instance
+            if inst:IsA("BasePart") then
+                local top = inst.Position.Y + inst.Size.Y / 2
+                if top > hit.Position.Y and top - hit.Position.Y < 40 then return Vector3.new(hit.Position.X, top, hit.Position.Z) end
+            end
+            return hit.Position
         end
         for _, r in ipairs({25, 35, 45, 60}) do
             for i = 0, 15 do
@@ -5854,7 +5861,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 local surf = waterAt(center + dir * r)
                 -- open water: the next 25 studs out are water too (room for the cast)
                 if surf and waterAt(center + dir * (r + 15)) and waterAt(center + dir * (r + 25)) then
-                    local pos = surf + Vector3.new(0, 3, 0)
+                    local pos = surf + Vector3.new(0, 7, 0) -- well above the water: "can't cast while in the water"
                     FC.sea = CFrame.lookAt(pos, pos + dir)
                     log("Fish", string.format("Sea spot found %d studs off the Port", r), "ok")
                     return FC.sea
@@ -5875,6 +5882,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not r then return end
             r.AssemblyLinearVelocity = Vector3.zero
             r.AssemblyAngularVelocity = Vector3.zero
+            local _, hum = X.getMyRoot()
+            if hum and hum:GetState() == Enum.HumanoidStateType.Swimming and (FC.seaLift or 0) < 12 then
+                FC.seaLift = (FC.seaLift or 0) + 2
+                cf = cf + Vector3.new(0, 2, 0)
+                FC.sea = cf
+            end
             if (r.Position - cf.Position).Magnitude > 0.5 then r.CFrame = cf end
         end)
     end
