@@ -6472,24 +6472,28 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- Talk to one NPC and get through the whole conversation. Returns what was picked (or nil).
     function Q.talk(name, opts)
         opts = opts or {}
-        local pr = Q.talkPrompt(name)
-        if Q.inCave() then Q.leaveCave() AIOHUB.wait(1) pr = Q.talkPrompt(name) or pr end
-        if not pr then log("Quest", "Couldn't find " .. name .. "'s Talk prompt", "warn") return nil end
-        Q.goTo(pr)
-        local _, hum = X.getMyRoot()
-        if hum and not opts.keepTool then hum:UnequipTools() end
-        if opts.equip and hum then hum:EquipTool(opts.equip) AIOHUB.wait(0.3) end
-        FC.fire(pr)
-        local t0, picked, gone = os.clock(), nil, 0
+        if not opts.noPrompt then -- (noPrompt: a dialogue the game opens by itself, e.g. at the picnic)
+            local pr = Q.talkPrompt(name)
+            if Q.inCave() then Q.leaveCave() AIOHUB.wait(1) pr = Q.talkPrompt(name) or pr end
+            if not pr then log("Quest", "Couldn't find " .. name .. "'s Talk prompt", "warn") return nil end
+            Q.goTo(pr)
+            local _, hum = X.getMyRoot()
+            if hum and not opts.keepTool then hum:UnequipTools() end
+            if opts.equip and hum then hum:EquipTool(opts.equip) AIOHUB.wait(0.3) end
+            FC.fire(pr)
+        end
+        local t0, picked, gone, seen = os.clock(), nil, 0, false
         local used, got = {}, {}
         while Q.on or Q.manual do
-            if os.clock() - t0 > 30 then log("Quest", "Talking to " .. name .. " took too long, leaving", "warn") break end
+            if os.clock() - t0 > (opts.noPrompt and 60 or 30) then log("Quest", "Talking to " .. name .. " took too long, leaving", "warn") break end
             if not Q.dialogueOpen() then
                 gone = gone + 1
-                if gone > 8 then break end -- closed for ~1.2s: conversation over
+                if gone > 8 and (seen or not opts.noPrompt or os.clock() - t0 > 20) then break end -- closed for ~1.2s: conversation over
+                if opts.noPrompt and not seen then AIOHUB.wait(0.5) end
                 AIOHUB.wait(0.15)
             else
                 gone = 0
+                seen = true
                 local ch = Q.choices()
                 if #ch > 0 then
                     local c, why = Q.pick(ch, opts, used)
@@ -6508,12 +6512,60 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 else
                     -- "Click to continue"
                     local line = FC.find(Q.dialogue(), "Column.Line")
+                    -- "(Reach ♥ 6 with Alicia.)": their next friendship quest needs more hearts
+                    local lt = line and FC.TR.textOf(line) or ""
+                    if lt:find("Reach") and lt:find("with") and lt:match("(%d+)") then got.gated = tonumber(lt:match("(%d+)")) end
                     if line then FC.clickGui(line) end
                     AIOHUB.wait(0.35)
                 end
             end
         end
         return picked, got
+    end
+
+    -- ---------- PICNIC: "Want to have a picnic?" -> any place -> basket "Pick for me" -> "Let's Go!"
+    -- -> Map pin "Picnic" -> the picnic chat -> PicnicPhotoGui "Lovely!" ----------
+    function Q.guiFind(path)
+        local pg = player:FindFirstChildOfClass("PlayerGui")
+        local first, rest = path:match("^([^%.]+)%.?(.*)$")
+        local g = pg and pg:FindFirstChild(first, true)
+        if g and rest ~= "" then g = FC.find(g, rest) end
+        if g and FC.vis(g) and g.AbsoluteSize.X > 0 then return g end
+        return nil
+    end
+    function Q.waitGui(path, secs)
+        local t0 = os.clock()
+        while os.clock() - t0 < secs do
+            local g = Q.guiFind(path)
+            if g then return g end
+            AIOHUB.wait(0.25)
+        end
+        return nil
+    end
+    function Q.picnic(name)
+        Q.info.Text = "Picnic with " .. name .. "..."
+        Q.talk(name, {words = {"want to have a picnic", "windmill hill", "sunny beach", "the pier", "flower meadow"}})
+        -- the basket: let the game pick the food, then go
+        if not Q.waitGui("PicnicBasketGui.Page", 6) then log("Quest", name .. ": no picnic right now", "info") return false end
+        AIOHUB.wait(0.5)
+        local pick = Q.guiFind("PicnicBasketGui.Page.Side.PickSlot.Pick")
+        if pick then FC.clickGui(pick) AIOHUB.wait(0.8) end
+        local go = Q.guiFind("PicnicBasketGui.Page.Side.GiveSlot.Give")
+        if go then FC.clickGui(go) AIOHUB.wait(1.5) end
+        if Q.guiFind("PicnicBasketGui.Page") then
+            log("Quest", "Picnic: the basket window is still open (no food?)", "warn")
+            local close = Q.guiFind("PicnicBasketGui.Page.Header.Close")
+            if close then FC.clickGui(close) end
+            return false
+        end
+        -- fly to the picnic spot on the map, then do the picnic chat
+        AIOHUB.wait(1)
+        Q.travel("Picnic")
+        Q.talk(name, {noPrompt = true, words = {"what do you love", "what do you", "how", "tell me"}})
+        local keep = Q.waitGui("PicnicPhotoGui.Card.KeepSlot.Keep", 10)
+        if keep then FC.clickGui(keep) AIOHUB.wait(0.5) end
+        log("Quest", "Picnic with " .. name .. " done", "ok")
+        return true
     end
 
     -- ---------- QUEST BOARD (MainGui.QuestBoardGui.Page) ----------
@@ -8113,6 +8165,15 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 if wantSide then Q.tried["s:" .. name] = os.clock() + (got.side and 30 or 300) end
                 if wantFriend then Q.tried["f:" .. name] = os.clock() + (got.friend and 30 or 900) end
                 did = did + 1
+                -- friendship quest locked behind hearts: skip asking for a while, have a picnic instead (more hearts)
+                if got.gated then
+                    Q.tried["f:" .. name] = os.clock() + 3600
+                    log("Quest", pretty .. "'s next friendship quest needs ♥" .. got.gated .. ", having a picnic instead", "info")
+                    if (Q.tried["pic:" .. name] or 0) < os.clock() then
+                        Q.tried["pic:" .. name] = os.clock() + 3600
+                        pcall(Q.picnic, pretty)
+                    end
+                end
             end
         end
         -- Quest Board: one request at a time
