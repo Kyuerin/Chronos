@@ -9,7 +9,7 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 
 ## Hard rules
 - Main chunk is AT the 200-local-variable limit. Never add new top-level `local`s — put new state in existing tables: `farmExtras.STP`, `farmExtras.SAME`, `farmExtras.FC`, `FC.Q`, `tabs.NPC`.
-- Syntax check: load the whole file with Lua 5.1 `loadstring`. The only expected error is the Luau `continue` line (`if os.clock() - lastPrompt < 1 then continue end`).
+- Syntax check: load the whole file with Lua 5.1 `loadstring` (no lua.exe here: use Python `py` + the `lupa` package's `lua51`). The only expected error is the Luau `continue` line (`if os.clock() - lastPrompt < 1 then continue end`).
 - Features share the character via `Scheduler.acquire(name, timeout)` / `release` / `Scheduler.priority` (Shards take priority).
 
 ## Inspector workflow (how to get game data)
@@ -23,6 +23,9 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 - NPCs: `Workspace.World.NPCs.<Name>.HumanoidRootPart.TalkAttachment` prompt (ActionText "Talk"). Dialogue: `PlayerGui.Dialogue.Column.Header.NpcName`, `Column.Line`, `Column.Next`; choices are labels like `#1 ["..."]` (number-key fallback if the click misses).
 - Quest panel: `MainGui.QuestGui.Panel.Window.List` → "Section" (Bar.Title "Side Quests" / "Bond Quests" = friendship) and "Quest" (Body.Content.Top.Tag.Giver, Top.Title, Top.Sum "a/b", Tasks.TaskN.Bar.What/Count).
 - Quest Board: `MainGui.QuestBoardGui.Page` → `Board.Notes.NoteN.{Hit (button), Paper.Poster/Title/Reward/Chip.Label (Easy/Normal/Hard)}`, `Footer.TakeSlot.Take`, `Header.Close`. One request at a time; turn in to the poster ("Here you go!" / "All done!"). How the board opens (world prompt?) unconfirmed.
+- Map travel: `player:SetAttribute("OpenPanel","Map")` opens `MainGui.MapGui.Page`; click `Panel.Pins.<Place>.Button` (Farm, Sell, Seeds, Eggs, Fishing, Smithy, Cave, QuestBoard, Cooking, Enchanting; in cave CaveExit/Elevator/Cauldron; Deepslate LiftDown/DeepExit). `player:GetAttribute("Travelling")` while gliding; `Lighting:GetAttribute("InCave")`.
+- Monsters: CollectionService tag "Monster", attrs Monster (name), Health, MaxHealth, Dead. Land: Boar, Giant Boar, Wild Fowl. Deepslate (Layer2): Deep Lurker, Deepslate Skeleton, Great Slate Mole, Lichen Bat, Slate Crawler, Slate Monarch, Slatling. Others in cave layer 1. Juan's quests (Cave1–15) are Defeat tasks.
+- Quest task types (QuestConfig.Types): Defeat, Catch, Cook, Harvest, Plant, Mine, Break, Chop, Sell, Have/Bring, Hatch, Feed, Collect, Craft, Repair...
 - Dialogue choice element: `AnswerN` Frame → `Button` (TextButton) + `Text` (label `#N ["..."]`); quest choices have a `Quest` icon, bond ones a `Bond` frame.
 - Dialogue answers: side quest "Any jobs for me?"; friendship quest "How are you?" → "Can I help you with anything?" → "You can count on me." / "So you DO need help."; turn-in "Here's what you asked for!". Avoid "Here, have some food!", picnic, "What do you like?".
 

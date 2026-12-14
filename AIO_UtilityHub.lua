@@ -5760,7 +5760,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         FC.fishInfo.Text = string.format("Stopped. Caught %d fish.", caught)
     end
 
-    AIOHUB.on(FC.fishBtn.MouseButton1Click, function()
+    AIOHUB.on(FC.fishBtn.MouseButton1Click, function() FC.toggleFish() end)
+    function FC.toggleFish()
         FC.fishing = not FC.fishing
         FC.refreshFish()
         if FC.fishing then
@@ -5774,7 +5775,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 FC.refreshFish()
             end)
         end
-    end)
+    end
     FC.refreshFish()
 
     -- ---------- COOKING ----------
@@ -5975,7 +5976,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return made
     end
 
-    AIOHUB.on(FC.cookBtn.MouseButton1Click, function()
+    AIOHUB.on(FC.cookBtn.MouseButton1Click, function() FC.toggleCook() end)
+    function FC.toggleCook()
         FC.cooking = not FC.cooking
         FC.refreshCook()
         if FC.cooking then
@@ -5995,7 +5997,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 FC.refreshCook()
             end)
         end
-    end)
+    end
     FC.refreshCook()
 
     -- NPC page: Quests sub-tab (filled in once the quest screens are captured) + Fish & Cook
@@ -6022,10 +6024,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     Q.npcBox = Q.on_(pBox("Scarlet, Alicia, Juan, Mark, Nicole, Florencia", -68, 84, 178, 26))
     Q.npcBox.TextXAlignment = Enum.TextXAlignment.Left
     Q.friendOn = true
-    Q.friendBtn = Q.on_(pButton("", -110, 114, 107))
+    Q.friendBtn = Q.on_(pButton("", -110, 114, 72))
     -- Quest Board: 0 off, 1 Easy, 2 Easy+Normal, 3 all
     Q.boardLvl, Q.boardTitles = 1, {}
-    Q.boardBtn = Q.on_(pButton("", 3, 114, 107))
+    Q.boardBtn = Q.on_(pButton("", -36, 114, 72))
+    -- Do tasks: fight / fish / cook / farm for the active quests
+    Q.workOn = true
+    Q.workBtn = Q.on_(pButton("", 38, 114, 72))
     Q.on_(pLabel("Extra", -110, 146, 40, 26))
     Q.pickBox = Q.on_(pBox("", -68, 146, 178, 26))
     Q.pickBox.PlaceholderText = "more answer words (optional)"
@@ -6075,7 +6080,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     local tasks = c:FindFirstChild("Tasks")
                     for _, t in ipairs(tasks and tasks:GetChildren() or {}) do
                         local what, cnt = FC.find(t, "Bar.What"), FC.find(t, "Bar.Count")
-                        if what and what.Text ~= "" then table.insert(q.tasks, {what = what.Text, count = cnt and cnt.Text or ""}) end
+                        if what and what.Text ~= "" then
+                            local ct = cnt and cnt.Text or ""
+                            local ca, cb = ct:gsub(",", ""):match("(%d+)%s*/%s*(%d+)")
+                            local fin = ct:lower():find("complete", 1, true) ~= nil or (ca and tonumber(ca) >= tonumber(cb))
+                            table.insert(q.tasks, {what = what.Text, count = ct, done = fin and true or false,
+                                left = (ca and not fin) and (tonumber(cb) - tonumber(ca)) or 0})
+                        end
                     end
                     q.complete = q.total > 0 and q.done >= q.total
                     table.insert(quests, q)
@@ -6196,6 +6207,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     function Q.talk(name, opts)
         opts = opts or {}
         local pr = Q.talkPrompt(name)
+        if Q.inCave() then Q.leaveCave() AIOHUB.wait(1) pr = Q.talkPrompt(name) or pr end
         if not pr then log("Quest", "Couldn't find " .. name .. "'s Talk prompt", "warn") return nil end
         Q.goTo(pr)
         local _, hum = X.getMyRoot()
@@ -6336,11 +6348,330 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return took
     end
 
+    -- ---------- MAP TRAVEL (MainGui.MapGui.Page.Panel.Pins.<Place>.Button) ----------
+    -- Places: Farm, Sell, Seeds, Eggs, Fishing, Smithy, Cave, QuestBoard, Cooking, Enchanting,
+    -- in the cave: CaveExit, Elevator, Cauldron; in the Deepslate: LiftDown, DeepExit
+    function Q.inCave()
+        return game:GetService("Lighting"):GetAttribute("InCave") and true or false
+    end
+    function Q.mapPage()
+        local mg = FC.mainGui()
+        local p = mg and FC.find(mg, "MapGui.Page")
+        return p and FC.vis(p) and p.AbsoluteSize.X > 0 and p or nil
+    end
+    function Q.closeMap()
+        if Q.mapPage() then
+            local c = FC.find(Q.mapPage(), "Header.Close")
+            if c then FC.clickGui(c) end
+            AIOHUB.wait(0.4)
+        end
+        if player:GetAttribute("OpenPanel") == "Map" then player:SetAttribute("OpenPanel", nil) end
+    end
+    function Q.travel(place)
+        if not Q.mapPage() then
+            player:SetAttribute("OpenPanel", "Map") -- same as the game's Map button
+            local t0 = os.clock()
+            while not Q.mapPage() and os.clock() - t0 < 3 do AIOHUB.wait(0.1) end
+            AIOHUB.wait(0.8) -- page slides in
+        end
+        local page = Q.mapPage()
+        local pin = page and FC.find(page, "Panel.Pins." .. place .. ".Button")
+        if not (pin and FC.vis(pin) and pin.AbsoluteSize.X > 0) then
+            Q.closeMap()
+            return false
+        end
+        local lock = pin:FindFirstChild("Lock")
+        if lock and lock:IsA("GuiObject") and lock.Visible then
+            log("Quest", "Map: " .. place .. " is still locked", "warn")
+            Q.closeMap()
+            return false
+        end
+        local hubWas = mainFrame.Visible
+        mainFrame.Visible = false -- don't let the hub catch the click
+        AIOHUB.wait(0.05)
+        FC.clickGui(pin)
+        AIOHUB.wait(0.3)
+        mainFrame.Visible = hubWas
+        -- the game glides the character there; wait for it to land
+        local t0 = os.clock()
+        while os.clock() - t0 < 1.5 and not player:GetAttribute("Travelling") do AIOHUB.wait(0.1) end
+        while os.clock() - t0 < 12 and player:GetAttribute("Travelling") do AIOHUB.wait(0.2) end
+        AIOHUB.wait(1.2) -- let the area stream in
+        if Q.mapPage() then Q.closeMap() return false end
+        log("Quest", "Travelled to " .. place, "ok")
+        return true
+    end
+    function Q.leaveCave()
+        if not Q.inCave() then return true end
+        if Q.travel("CaveExit") or Q.travel("DeepExit") then return true end
+        log("Quest", "Couldn't leave the cave via the map", "warn")
+        return false
+    end
+    -- Layer2 monsters live in the Deepslate (cave > elevator > down)
+    Q.LAND = {["boar"] = true, ["giant boar"] = true, ["wild fowl"] = true}
+    Q.DEEP = {["deep lurker"] = true, ["deepslate skeleton"] = true, ["great slate mole"] = true, ["lichen bat"] = true,
+        ["slate crawler"] = true, ["slate monarch"] = true, ["slatling"] = true}
+    function Q.goCave(deep)
+        if not Q.inCave() then
+            if not Q.travel("Cave") then log("Quest", "Couldn't reach the cave via the map", "warn") return false end
+            AIOHUB.wait(1)
+        end
+        if deep and not Q.deepNow then
+            -- ride the elevator down: map to the Elevator, then its prompt
+            if Q.travel("Elevator") then
+                for _, d in ipairs(workspace:GetDescendants()) do
+                    if d:IsA("ProximityPrompt") and d.Enabled then
+                        local s = (d.ObjectText .. " " .. d.ActionText):lower()
+                        if s:find("lift", 1, true) or s:find("elevator", 1, true) or s:find("down", 1, true) then
+                            Q.goTo(d)
+                            FC.fire(d)
+                            AIOHUB.wait(4)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        return true
+    end
+
+    -- ---------- FIGHTING (monsters are tagged "Monster", attrs Monster/Health/Dead) ----------
+    function Q.alive(m)
+        return m and m.Parent and not m:GetAttribute("Dead") and (tonumber(m:GetAttribute("Health")) or 1) > 0
+    end
+    function Q.monsterName(m) return tostring(m:GetAttribute("Monster") or m.Name) end
+    -- nearest living monster whose name matches (want = nil: any monster)
+    function Q.findMonster(want)
+        local root = X.getMyRoot()
+        local best, bd
+        for _, m in ipairs(game:GetService("CollectionService"):GetTagged("Monster")) do
+            if m:IsA("Model") and Q.alive(m) then
+                local n = Q.monsterName(m):lower()
+                if not want or n == want or n .. "s" == want or n .. "es" == want then
+                    local ok, cf = pcall(m.GetPivot, m)
+                    if ok then
+                        local d = root and (cf.Position - root.Position).Magnitude or 0
+                        if not bd or d < bd then best, bd = m, d end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    function Q.weapon()
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum then return nil end
+        local held = char:FindFirstChildOfClass("Tool")
+        if held and held.Name:lower():find("sword", 1, true) then return held end
+        local bp = player:FindFirstChild("Backpack")
+        local pref = SH.weaponBox and SH.weaponBox.Text:match("^%s*(.-)%s*$") or ""
+        local tool = bp and pref ~= "" and bp:FindFirstChild(pref)
+        if not tool and bp then
+            for _, t in ipairs(bp:GetChildren()) do
+                if t:IsA("Tool") and t.Name:lower():find("sword", 1, true) then tool = t break end
+            end
+        end
+        if tool then hum:EquipTool(tool) AIOHUB.wait(0.2) return tool end
+        return held
+    end
+    -- hover over a monster and swing until it dies
+    function Q.fightOne(m)
+        local stick = AIOHUB.on(game:GetService("RunService").Heartbeat, function()
+            local r = X.getMyRoot()
+            if not (r and m.Parent) then return end
+            local ok, cf, size = pcall(m.GetBoundingBox, m)
+            if not ok then return end
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.AssemblyAngularVelocity = Vector3.zero
+            r.CFrame = CFrame.new(cf.Position + Vector3.new(0, size.Y / 2 + 2.5, 0)) * (r.CFrame - r.CFrame.Position)
+        end)
+        local t0 = os.clock()
+        while (Q.on or Q.manual) and Q.alive(m) and os.clock() - t0 < 25 do
+            if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
+            local _, hum = X.getMyRoot()
+            if not hum or hum.Health <= 0 then break end
+            local tool = Q.weapon()
+            local ok, cf = pcall(m.GetBoundingBox, m)
+            SH.swing(tool, ok and cf.Position or nil)
+            AIOHUB.wait(0.12)
+        end
+        stick:Disconnect()
+        return not Q.alive(m)
+    end
+    -- Defeat task: go where the monster lives, fight until the quest counter is full
+    function Q.doDefeat(q, t)
+        local name = t.what:match("^%s*[Dd]efeat%s+%d+%s+(.-)%s*$") or t.what:match("^%s*[Dd]efeat%s+(.-)%s*$") or ""
+        local want = name:lower()
+        if want == "" or want:find("monster", 1, true) then want = nil end
+        local function inList(list)
+            if not want then return false end
+            return list[want] or list[(want:gsub("s$", ""))] or list[(want:gsub("es$", ""))] or list[(want:gsub("ies$", "y"))]
+        end
+        local land, deep = inList(Q.LAND), inList(Q.DEEP)
+        if not Q.findMonster(want) then
+            if land then
+                Q.leaveCave()
+            elseif not Q.goCave(deep) then
+                return false
+            end
+            AIOHUB.wait(1)
+        end
+        Q.info.Text = "Fighting for " .. q.title .. ": " .. t.what
+        local kills, miss = 0, 0
+        while (Q.on or Q.manual) and miss < 3 do
+            if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
+            -- stop once the quest panel says this task is done
+            local done = false
+            for _, q2 in ipairs(Q.read()) do
+                if q2.title == q.title then
+                    for _, t2 in ipairs(q2.tasks) do if t2.what == t.what and t2.done then done = true end end
+                end
+            end
+            if done then break end
+            local m = Q.findMonster(want)
+            if m then
+                miss = 0
+                if Q.fightOne(m) then kills = kills + 1 end
+                Q.info.Text = string.format("%s: %d down (%s)", t.what, kills, Q.monsterName(m))
+            else
+                miss = miss + 1
+                AIOHUB.wait(3) -- respawns
+            end
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        log("Quest", t.what .. ": " .. kills .. " defeated", kills > 0 and "ok" or "warn")
+        return kills > 0
+    end
+
+    -- ---------- HELPERS (fishing / cooking / farm run until the task's counter is full) ----------
+    function Q.meta(name)
+        local ok, m = pcall(function()
+            return require(game:GetService("ReplicatedStorage").Modules.Metadata[name])
+        end)
+        return ok and type(m) == "table" and m or nil
+    end
+    -- what an item is: "fish", "crop" or "food" (by the game's config tables)
+    function Q.itemKind(item)
+        local tries = {item, (item:gsub("ies$", "y")), (item:gsub("es$", "")), (item:gsub("s$", ""))}
+        local fish, crops, cook = Q.meta("FishingConfig"), Q.meta("CropConfig"), Q.meta("CookingConfig")
+        for _, n in ipairs(tries) do
+            if fish and type(fish.Fish) == "table" and fish.Fish[n] then return "fish", n end
+            if crops and type(crops.Crops) == "table" and crops.Crops[n] then return "crop", n end
+        end
+        if cook then
+            for _, n in ipairs(tries) do
+                for _, v in pairs(cook) do
+                    if type(v) == "table" and v[n] ~= nil then return "food", n end
+                end
+            end
+        end
+        return nil, item
+    end
+    function Q.stopHelper()
+        local h = Q.helper
+        if not h then return end
+        Q.helper = nil
+        if h.kind == "fish" and FC.fishing then FC.toggleFish() end
+        if h.kind == "cook" and FC.cooking then FC.toggleCook() end
+        if h.kind == "farm" and farming then stopFarm() end
+        log("Quest", "Helper " .. h.kind .. " stopped (" .. h.task .. ")", "ok")
+    end
+    function Q.startHelper(kind, q, t, extra)
+        if Q.helper then return true end
+        if kind == "fish" then
+            if not Q.inCave() or Q.leaveCave() then Q.travel("Fishing") end
+            if not FC.fishing then FC.toggleFish() end
+        elseif kind == "cook" then
+            if extra then FC.recipeBox.Text = extra end
+            if t.left > 0 then FC.dishBox.Text = tostring(t.left) end
+            if not Q.inCave() or Q.leaveCave() then Q.travel("Cooking") end
+            if not FC.cooking then FC.toggleCook() end
+        elseif kind == "farm" then
+            if Q.inCave() then Q.leaveCave() end
+            if not farming then startFarm() end
+        else
+            return false
+        end
+        Q.helper = {kind = kind, quest = q.title, task = t.what, since = os.clock()}
+        log("Quest", "Started " .. kind .. " for " .. q.title .. ": " .. t.what, "ok")
+        return true
+    end
+    -- watches the quest panel and stops the helper once its task is done
+    AIOHUB.spawn(function()
+        while true do
+            AIOHUB.wait(3)
+            local h = Q.helper
+            if h then
+                local still = false
+                pcall(function()
+                    for _, q in ipairs(Q.read()) do
+                        if q.title == h.quest then
+                            for _, t in ipairs(q.tasks) do if t.what == h.task and not t.done then still = true end end
+                        end
+                    end
+                end)
+                -- gone from the panel / done / running over 20 min: stop
+                if not still or os.clock() - h.since > 1200 or not (Q.on and Q.workOn) then Q.stopHelper() end
+            end
+        end
+    end)
+
+    -- pick the first unfinished task we know how to do and do it
+    function Q.work(quests)
+        if Q.helper then return false end
+        for _, q in ipairs(quests) do
+            if not q.complete then
+                for _, t in ipairs(q.tasks) do
+                    local key = "t:" .. q.title .. ":" .. t.what
+                    if not t.done and (Q.tried[key] or 0) < os.clock() then
+                        local w = t.what:lower()
+                        local verb, rest = w:match("^%s*(%a+)%s+%d*%s*(.-)%s*$")
+                        local ok, how = false, nil
+                        if verb == "defeat" then
+                            how = "fight"
+                            ok = Q.doDefeat(q, t)
+                        elseif verb == "catch" then
+                            how = "fish"
+                            ok = Q.startHelper("fish", q, t)
+                        elseif verb == "cook" then
+                            how = "cook"
+                            local dish = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$")
+                            ok = Q.startHelper("cook", q, t, dish)
+                        elseif verb == "harvest" or verb == "plant" then
+                            how = "farm"
+                            ok = Q.startHelper("farm", q, t)
+                        elseif verb == "bring" or verb == "have" or verb == "get" then
+                            local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
+                            local kind, base = Q.itemKind(item)
+                            how = kind or "?"
+                            if kind == "fish" then ok = Q.startHelper("fish", q, t)
+                            elseif kind == "crop" then ok = Q.startHelper("farm", q, t)
+                            elseif kind == "food" then ok = Q.startHelper("cook", q, t, base) end
+                        end
+                        if ok then return true end
+                        -- can't do this one (yet): don't retry for a while
+                        Q.tried[key] = os.clock() + (how and 300 or 1800)
+                        if not how or how == "?" then log("Quest", "Can't auto-do: " .. t.what .. " (" .. q.giver .. ")", "warn") end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     function Q.pass()
         if Q.busy then return end
         Q.busy = true
         local quests = Q.read()
         Q.show(quests)
+        -- a helper (fishing/cooking/farm) is working on a task: leave the character alone
+        if Q.helper then
+            Q.info.Text = string.format("%s  %s for %s: %s", os.date("%H:%M:%S"), Q.helper.kind, Q.helper.quest, Q.helper.task)
+            Q.busy = false
+            return
+        end
         local hasSide, hasFriend = {}, {}
         for _, q in ipairs(quests) do
             local g = q.giver:lower()
@@ -6384,6 +6715,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 if took then did = did + 1 end
             end
         end
+        -- 4) work on unfinished tasks (fight in the cave, or hand off to fishing / cooking / farm)
+        if (Q.on or Q.manual) and Q.workOn then
+            if Q.work(Q.read()) then did = did + 1 end
+        end
         quests = Q.read()
         Q.show(quests)
         Q.info.Text = string.format("%s  %d quest(s) active%s", os.date("%H:%M:%S"), #quests, did > 0 and (", talked to " .. did .. " NPC(s)") or "")
@@ -6394,6 +6729,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         Q.friendBtn.Text = Q.friendOn and "Bond: ON" or "Bond: OFF"
         Q.boardBtn.Text = "Board: " .. ({[0] = "OFF", "Easy", "Normal", "Hard"})[Q.boardLvl]
         Q.boardBtn.BackgroundColor3 = Q.boardLvl > 0 and Color3.fromRGB(96, 68, 34) or Color3.fromRGB(34, 39, 46)
+        Q.workBtn.Text = Q.workOn and "Tasks: ON" or "Tasks: OFF"
+        Q.workBtn.BackgroundColor3 = Q.workOn and Color3.fromRGB(60, 80, 130) or Color3.fromRGB(34, 39, 46)
         Q.friendBtn.BackgroundColor3 = Q.friendOn and Color3.fromRGB(110, 50, 80) or Color3.fromRGB(34, 39, 46)
         Q.btn.Text = Q.on and "Quests: ON" or "Quests: OFF"
         Q.btn.BackgroundColor3 = Q.on and Color3.fromRGB(163, 62, 62) or Color3.fromRGB(41, 98, 77)
@@ -6405,7 +6742,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             log("Quest", "Auto quests on", "ok")
             AIOHUB.spawn(function()
                 while Q.on do
-                    if Scheduler.acquire("Quests", 60, function(owner) Q.info.Text = "Waiting for " .. tostring(owner) .. "..." end) then
+                    if Q.helper then
+                        pcall(Q.pass) -- only refreshes the list while a helper runs
+                    elseif Scheduler.acquire("Quests", 60, function(owner) Q.info.Text = "Waiting for " .. tostring(owner) .. "..." end) then
                         local ok, err = pcall(Q.pass)
                         if not ok then Q.busy = false log("Quest", "Error: " .. tostring(err), "err") end
                         Scheduler.release("Quests")
@@ -6418,6 +6757,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end)
     AIOHUB.on(Q.friendBtn.MouseButton1Click, function()
         Q.friendOn = not Q.friendOn
+        Q.refresh()
+    end)
+    AIOHUB.on(Q.workBtn.MouseButton1Click, function()
+        Q.workOn = not Q.workOn
+        if not Q.workOn then Q.stopHelper() end
         Q.refresh()
     end)
     -- cycles OFF > Easy > up to Normal > up to Hard
