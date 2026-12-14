@@ -6014,7 +6014,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- ---------- QUESTS ----------
     -- Reads the game's Quests panel (MainGui.QuestGui), talks to NPCs through their "Talk" prompt,
     -- clicks through the dialogue (PlayerGui.Dialogue) and picks the quest choice.
-    local Q = {on = false, busy = false, tried = {}}
+    local Q = {on = false, busy = false, tried = {}, cant = {}}
     FC.Q = Q
     function Q.on_(o) o.Parent = FC.quests return o end
     Q.on_(header("NPC Quests", 30))
@@ -6083,12 +6083,19 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         if what and what.Text ~= "" then
                             local ct = cnt and cnt.Text or ""
                             local ca, cb = ct:gsub(",", ""):match("(%d+)%s*/%s*(%d+)")
-                            local fin = ct:lower():find("complete", 1, true) ~= nil or (ca and tonumber(ca) >= tonumber(cb))
+                            -- "4/5", "Complete!", or "Return to Nicole!" once a Bring task has everything
+                            local lc = ct:lower()
+                            local fin = lc:find("complete", 1, true) ~= nil or lc:find("return", 1, true) ~= nil
+                                or (ca and tonumber(ca) >= tonumber(cb))
                             table.insert(q.tasks, {what = what.Text, count = ct, done = fin and true or false,
                                 left = (ca and not fin) and (tonumber(cb) - tonumber(ca)) or 0})
                         end
                     end
-                    q.complete = q.total > 0 and q.done >= q.total
+                    -- the header says "Done!" (instead of a/b) when it's ready to hand in
+                    local allDone = #q.tasks > 0
+                    for _, t in ipairs(q.tasks) do if not t.done then allDone = false end end
+                    q.complete = (sum and sum.Text:lower():find("done", 1, true) ~= nil)
+                        or (q.total > 0 and q.done >= q.total) or allDone
                     table.insert(quests, q)
                 end
             end
@@ -6627,16 +6634,25 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             AIOHUB.wait(3)
             local h = Q.helper
             if h then
-                local still = false
+                local still, count = false, nil
                 pcall(function()
                     for _, q in ipairs(Q.read()) do
                         if q.title == h.quest then
-                            for _, t in ipairs(q.tasks) do if t.what == h.task and not t.done then still = true end end
+                            for _, t in ipairs(q.tasks) do
+                                if t.what == h.task and not t.done then still, count = true, t.count end
+                            end
                         end
                     end
                 end)
-                -- gone from the panel / done / running over 20 min: stop
-                if not still or os.clock() - h.since > 1200 or not (Q.on and Q.workOn) then Q.stopHelper() end
+                if count ~= h.count then h.count, h.moved = count, os.clock() end
+                local stuck = os.clock() - (h.moved or h.since) > 300
+                if stuck then
+                    -- no progress in 5 min (missing ingredients, wrong spot...): try again later
+                    Q.tried["t:" .. h.quest .. ":" .. h.task] = os.clock() + 900
+                    log("Quest", "No progress on " .. h.task .. " for 5 min, moving on", "warn")
+                end
+                -- gone from the panel / done / stuck / running over 20 min: stop
+                if not still or stuck or os.clock() - h.since > 1200 or not (Q.on and Q.workOn) then Q.stopHelper() end
             end
         end
     end)
@@ -6660,7 +6676,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             ok = Q.startHelper("fish", q, t)
                         elseif verb == "cook" then
                             how = "cook"
-                            local dish = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$")
+                            -- "Cook Snowman Cocoa" / "Cook 3 Snowman Cocoas"
+                            local dish = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$") or t.what:match("^%s*%a+%s+(.-)%s*$")
                             ok = Q.startHelper("cook", q, t, dish)
                         elseif verb == "harvest" or verb == "plant" then
                             how = "farm"
@@ -6676,12 +6693,36 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         if ok then return true end
                         -- can't do this one (yet): don't retry for a while
                         Q.tried[key] = os.clock() + (how and 300 or 1800)
-                        if not how or how == "?" then log("Quest", "Can't auto-do: " .. t.what .. " (" .. q.giver .. ")", "warn") end
+                        if not how or how == "?" then
+                            Q.cant[key] = true -- doesn't hold up taking new quests
+                            log("Quest", "Can't auto-do: " .. t.what .. " (" .. q.giver .. ")", "warn")
+                        end
                     end
                 end
             end
         end
         return false
+    end
+
+    -- finished quests not handed in yet
+    function Q.readyList(quests)
+        local out = {}
+        for _, q in ipairs(quests) do
+            if q.complete and (Q.tried["in:" .. q.title] or 0) < os.clock() then table.insert(out, q) end
+        end
+        return out
+    end
+    -- unfinished tasks we know how to do (ones we can't auto-do don't count)
+    function Q.pending(quests)
+        local n = 0
+        for _, q in ipairs(quests) do
+            if not q.complete then
+                for _, t in ipairs(q.tasks) do
+                    if not t.done and not Q.cant["t:" .. q.title .. ":" .. t.what] then n = n + 1 end
+                end
+            end
+        end
+        return n
     end
 
     function Q.pass()
@@ -6690,8 +6731,43 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local quests = Q.read()
         Q.show(quests)
         -- a helper (fishing/cooking/farm) is working on a task: leave the character alone
+        -- unless something is ready to hand in (the loop stops the helper first then)
         if Q.helper then
             Q.info.Text = string.format("%s  %s for %s: %s", os.date("%H:%M:%S"), Q.helper.kind, Q.helper.quest, Q.helper.task)
+            Q.busy = false
+            return
+        end
+        local did = 0
+        -- 1) hand in everything that's finished first
+        for _, q in ipairs(Q.readyList(quests)) do
+            if not (Q.on or Q.manual) then break end
+            Q.info.Text = "Handing in " .. q.title .. " to " .. q.giver .. "..."
+            Q.talk(q.giver, {})
+            Q.tried["in:" .. q.title] = os.clock() + 60
+            did = did + 1
+        end
+        for _, name in ipairs(Q.words(Q.npcBox)) do
+            if not (Q.on or Q.manual) then break end
+            local pretty = name:gsub("^%l", string.upper)
+            if Q.mark(pretty) == "done" and (Q.tried["in:" .. name] or 0) < os.clock() then
+                Q.info.Text = "Handing in to " .. pretty .. "..."
+                Q.talk(pretty, {})
+                Q.tried["in:" .. name] = os.clock() + 60
+                did = did + 1
+            end
+        end
+        quests = Q.read()
+        -- 2) work on unfinished tasks (fight in the cave, or hand off to fishing / cooking / farm)
+        if (Q.on or Q.manual) and Q.workOn then
+            if Q.work(quests) then did = did + 1 end
+            quests = Q.read()
+        end
+        -- 3) only once every task we can do is finished: get new quests
+        local left = Q.workOn and Q.pending(quests) or 0
+        if left > 0 or Q.helper then
+            Q.show(quests)
+            Q.info.Text = string.format("%s  %d task(s) left before taking new quests%s", os.date("%H:%M:%S"), left,
+                Q.helper and (" | " .. Q.helper.kind .. ": " .. Q.helper.task) or "")
             Q.busy = false
             return
         end
@@ -6700,30 +6776,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local g = q.giver:lower()
             if q.kind == "friend" then hasFriend[g] = true elseif q.kind == "side" then hasSide[g] = true end
         end
-        local did = 0
-        -- 1) turn in finished quests
-        for _, q in ipairs(quests) do
-            if not (Q.on or Q.manual) then break end
-            if q.complete and (Q.tried["in:" .. q.title] or 0) < os.clock() then
-                Q.info.Text = "Turning in " .. q.title .. " to " .. q.giver .. "..."
-                Q.talk(q.giver, {})
-                Q.tried["in:" .. q.title] = os.clock() + 60
-                did = did + 1
-            end
-        end
-        -- 2) take new quests from NPCs that don't have one running
         for _, name in ipairs(Q.words(Q.npcBox)) do
             if not (Q.on or Q.manual) then break end
             local pretty = name:gsub("^%l", string.upper)
-            -- the mark over their head: grey ? = already on their quest, ! = new one, done = hand it in
+            -- the mark over their head: grey ? = already on their quest, ! = new one
             local mark = Q.mark(pretty)
-            if mark == "done" and (Q.tried["in:" .. name] or 0) < os.clock() then
-                Q.info.Text = "Handing in to " .. pretty .. "..."
-                Q.talk(pretty, {})
-                Q.tried["in:" .. name] = os.clock() + 60
-                did = did + 1
-                mark = Q.mark(pretty)
-            end
             local wantSide = not hasSide[name] and mark ~= "active"
                 and (mark == "offer" or (Q.tried["s:" .. name] or 0) < os.clock())
             local wantFriend = Q.friendOn and not hasFriend[name] and (Q.tried["f:" .. name] or 0) < os.clock()
@@ -6737,7 +6794,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 did = did + 1
             end
         end
-        -- 3) Quest Board: one request at a time
+        -- Quest Board: one request at a time
         if (Q.on or Q.manual) and Q.boardLvl > 0 and (Q.tried.board or 0) < os.clock() then
             local active = false
             for _, q in ipairs(Q.read()) do if q.kind == "board" then active = true end end
@@ -6747,10 +6804,6 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 Q.tried.board = os.clock() + (took and 60 or 600)
                 if took then did = did + 1 end
             end
-        end
-        -- 4) work on unfinished tasks (fight in the cave, or hand off to fishing / cooking / farm)
-        if (Q.on or Q.manual) and Q.workOn then
-            if Q.work(Q.read()) then did = did + 1 end
         end
         quests = Q.read()
         Q.show(quests)
@@ -6775,6 +6828,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             log("Quest", "Auto quests on", "ok")
             AIOHUB.spawn(function()
                 while Q.on do
+                    -- something finished while a helper runs: stop it and go hand it in
+                    if Q.helper and #Q.readyList(Q.read()) > 0 then
+                        Q.stopHelper()
+                        AIOHUB.wait(1.5)
+                    end
                     if Q.helper then
                         pcall(Q.pass) -- only refreshes the list while a helper runs
                     elseif Scheduler.acquire("Quests", 60, function(owner) Q.info.Text = "Waiting for " .. tostring(owner) .. "..." end) then
