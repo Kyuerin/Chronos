@@ -6304,7 +6304,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
     -- opts: {side = want a side quest, friend = want a friendship quest}
     function Q.pick(choices, opts, used)
-        local c = Q.find(choices, Q.TURNIN) or Q.find(choices, Q.ACCEPT)
+        local c
+        if opts.words then c = Q.find(choices, opts.words, used) if c then return c, "task" end end
+        c = Q.find(choices, Q.TURNIN) or Q.find(choices, Q.ACCEPT)
         if c then return c, "turnin/accept" end
         local extra = Q.words(Q.pickBox)
         if #extra > 0 then c = Q.find(choices, extra, used) if c then return c, "extra" end end
@@ -6658,7 +6660,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         Q.info.Text = "Fighting for " .. q.title .. ": " .. t.what
         local kills, miss = 0, 0
-        while (Q.on or Q.manual) and miss < 3 do
+        while (Q.on or Q.manual) and miss < 8 do
             if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
             -- stop once the quest panel says this task is done
             local done = false
@@ -6810,7 +6812,58 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if hum then hum:UnequipTools() end
         local st = Q.taskState(q, t)
         log("Quest", t.what .. ": " .. (st and st.count or "done") .. (Q.chopMoved and "" or " (no progress)"), Q.chopMoved and "ok" or "warn")
-        return Q.chopMoved or not st
+        return Q.chopMoved or not st or st.done
+    end
+
+    -- ---------- SELL: Eino at the Sell Shop ----------
+    function Q.doSell(q, t)
+        Q.info.Text = "Selling for " .. q.title .. ": " .. t.what
+        local before = Q.taskState(q, t)
+        Q.talk("Eino", {words = {"sell", "yes", "sure", "deal", "confirm", "okay"}})
+        AIOHUB.wait(1)
+        local st = Q.taskState(q, t)
+        local moved = not st or st.done or (before and st.count ~= before.count)
+        log("Quest", t.what .. ": " .. (st and st.count or "done") .. (moved and "" or " (Eino's sell choice not found, check the trace)"), moved and "ok" or "warn")
+        return moved
+    end
+    -- ---------- OPEN A PRESENT: use a Christmas Gift from the bag ----------
+    function Q.doOpenGift(q, t)
+        local _, hum, char = X.getMyRoot()
+        local bp = player:FindFirstChildOfClass("Backpack")
+        local gift
+        for _, c in ipairs({char, bp}) do
+            for _, tl in ipairs(c and c:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl:GetAttribute("GiftBox") then
+                    if not gift or tl.Name:lower():find("christmas", 1, true) then gift = tl end
+                end
+            end
+        end
+        if not gift then log("Quest", "Open a present: no gift in your bag", "warn") return false end
+        if gift.Parent ~= char and hum then hum:EquipTool(gift) AIOHUB.wait(0.4) end
+        for _ = 1, 3 do
+            SH.swing(gift)
+            AIOHUB.wait(1.2)
+            local st = Q.taskState(q, t)
+            if not st or st.done then break end
+        end
+        AIOHUB.wait(1)
+        -- the game may show a gift window: note what's on screen for the trace
+        pcall(function()
+            local pg = player:FindFirstChildOfClass("PlayerGui")
+            for _, path in ipairs({"OverlayGui.ReleaseGift", "GiftPickerGui.Page"}) do
+                local g = FC.find(pg, path)
+                if g and g.Visible then
+                    local names = {}
+                    for _, d in ipairs(g:GetDescendants()) do
+                        if d:IsA("GuiButton") and d.Visible then table.insert(names, FC.TR.path(d)) end
+                    end
+                    log("Quest", "Gift window open: " .. path .. " buttons: " .. table.concat(names, ", "))
+                end
+            end
+        end)
+        if hum then hum:UnequipTools() end
+        local st = Q.taskState(q, t)
+        return not st or st.done
     end
 
     -- ---------- HELPERS (fishing / cooking / farm run until the task's counter is full) ----------
@@ -7001,6 +7054,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         if verb == "defeat" then
                             how = "fight"
                             ok = Q.doDefeat(q, t)
+                        elseif verb == "sell" then
+                            how = "sell"
+                            ok = Q.doSell(q, t)
+                        elseif verb == "open" and (w:find("present", 1, true) or w:find("gift", 1, true)) then
+                            how = "gift"
+                            ok = Q.doOpenGift(q, t)
                         elseif verb == "chop" then
                             how = "chop"
                             ok = Q.doChop(q, t)
@@ -7043,7 +7102,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         end
                         if ok then return true end
                         -- can't do this one (yet): don't retry for a while
-                        Q.tried[key] = os.clock() + (how and 300 or 1800)
+                        Q.tried[key] = os.clock() + ((how == "fight" or how == "chop") and 20 or how and 300 or 1800)
                         if not how or how == "?" then
                             Q.cant[key] = true -- doesn't hold up taking new quests
                             log("Quest", "Can't auto-do: " .. t.what .. " (" .. q.giver .. ")", "warn")
