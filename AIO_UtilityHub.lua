@@ -1168,6 +1168,9 @@ end
 
 local function isTargetAlive(model)
     if not model or not model.Parent or not model:IsDescendantOf(workspace) then return false end
+    -- broken = HP 0 (the rubble can stay visible for a moment: don't wait for it to fade)
+    local hp = tonumber(model:GetAttribute("HP"))
+    if (hp and hp <= 0) or model:GetAttribute("Dead") or model:GetAttribute("Broken") then return false end
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("BasePart") and d.Transparency < 0.95 then return true end
     end
@@ -1578,6 +1581,7 @@ function startZoneMover()
                     local pos = isTargetAlive(currentTarget) and getModelPos(currentTarget)
                     if not pos or not inBounds(pos) then
                         currentTarget = nil
+                        lastScanTime = 0 -- rescan now: go straight to the next one
                     elseif hasPriority and not prioSet[currentTarget.Name:lower()]
                         and Vector3.new(pos.X - myRoot.Position.X, 0, pos.Z - myRoot.Position.Z).Magnitude > STOP_DIST + 2 then
                         currentTarget = nil -- a priority ore showed up and we haven't started on this one
