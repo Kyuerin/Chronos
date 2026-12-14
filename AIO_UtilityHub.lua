@@ -5793,8 +5793,74 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return true
     end
 
+    -- a spot over open water near the Port (World.Map.Port), found by looking down for the sea
+    function FC.seaSpot()
+        if FC.sea then return FC.sea end
+        local map = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Map")
+        local port = map and map:FindFirstChild("Port")
+        local center = port and port:GetPivot().Position or Vector3.new(1362, 39, 13)
+        local CS = game:GetService("CollectionService")
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = {player.Character}
+        rp.IgnoreWater = false
+        local waterFolder = workspace.World:FindFirstChild("Water")
+        local function isWater(hit)
+            if not hit then return false end
+            if hit.Instance:IsA("Terrain") then return hit.Material == Enum.Material.Water end
+            local cur = hit.Instance
+            while cur and cur ~= workspace do
+                if CS:HasTag(cur, "Water") or cur == waterFolder or cur.Name:lower():find("water", 1, true) then return true end
+                cur = cur.Parent
+            end
+            return false
+        end
+        local function waterAt(p)
+            local hit = workspace:Raycast(Vector3.new(p.X, center.Y + 60, p.Z), Vector3.new(0, -120, 0), rp)
+            return isWater(hit) and hit.Position or nil
+        end
+        for _, r in ipairs({25, 35, 45, 60}) do
+            for i = 0, 15 do
+                local a = i / 16 * math.pi * 2
+                local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+                local surf = waterAt(center + dir * r)
+                -- open water: the next 25 studs out are water too (room for the cast)
+                if surf and waterAt(center + dir * (r + 15)) and waterAt(center + dir * (r + 25)) then
+                    local pos = surf + Vector3.new(0, 3, 0)
+                    FC.sea = CFrame.lookAt(pos, pos + dir)
+                    log("Fish", string.format("Sea spot found %d studs off the Port", r), "ok")
+                    return FC.sea
+                end
+            end
+        end
+        log("Fish", "No open water found around the Port, fishing where you stand", "warn")
+        return nil
+    end
+    -- keep the character floating at the sea spot while fishing (lets go when another feature takes over)
+    function FC.hover(cf)
+        if FC.hoverConn then FC.hoverConn:Disconnect() FC.hoverConn = nil end
+        if not cf then return end
+        FC.hoverConn = AIOHUB.on(game:GetService("RunService").Heartbeat, function()
+            if not FC.fishing then FC.hoverConn:Disconnect() FC.hoverConn = nil return end
+            if Scheduler.owner and Scheduler.owner ~= "Fishing" then return end
+            local r = X.getMyRoot()
+            if not r then return end
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.AssemblyAngularVelocity = Vector3.zero
+            if (r.Position - cf.Position).Magnitude > 0.5 then r.CFrame = cf end
+        end)
+    end
     function FC.fishLoop()
         local home = nil
+        local sea = FC.seaSpot()
+        if sea then
+            if FC.Q and FC.Q.inCave() then FC.Q.leaveCave() end
+            local r = X.getMyRoot()
+            if r then r.CFrame = sea end
+            AIOHUB.wait(0.5)
+            home = sea
+            FC.hover(sea)
+        end
         local caught, tries = 0, 0
         while FC.fishing do
             local mg = FC.mainGui()
@@ -6135,6 +6201,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- clicks through the dialogue (PlayerGui.Dialogue) and picks the quest choice.
     local Q = {on = false, busy = false, tried = {}, cant = {}}
     FC.Q = Q
+    FC.Q = Q
     function Q.on_(o) o.Parent = FC.quests return o end
     Q.on_(header("NPC Quests", 30))
     Q.btn = Q.on_(pButton("", -110, 52, 107))
@@ -6145,7 +6212,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     Q.friendOn = true
     Q.friendBtn = Q.on_(pButton("", -110, 114, 72))
     -- Quest Board: 0 off, 1 Easy, 2 Easy+Normal, 3 all
-    Q.boardLvl, Q.boardTitles = 1, {}
+    Q.boardLvl, Q.boardTitles = 99, {} -- 99 = take any request (Easy/Normal/Hard...), 0 = off
     Q.boardBtn = Q.on_(pButton("", -36, 114, 72))
     -- Do tasks: fight / fish / cook / farm for the active quests
     Q.workOn = true
@@ -7037,7 +7104,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     function Q.startHelper(kind, q, t, extra)
         if Q.helper then return true end
         if kind == "fish" then
-            if not Q.inCave() or Q.leaveCave() then Q.travel("Fishing") end
+            if Q.inCave() then Q.leaveCave() end -- fishing teleports to the sea by the Port itself
             if not FC.fishing then FC.toggleFish() end
         elseif kind == "cook" then
             FC.cookFail = nil
@@ -7373,7 +7440,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
 
     function Q.refresh()
         Q.friendBtn.Text = Q.friendOn and "Bond: ON" or "Bond: OFF"
-        Q.boardBtn.Text = "Board: " .. ({[0] = "OFF", "Easy", "Normal", "Hard"})[Q.boardLvl]
+        Q.boardBtn.Text = Q.boardLvl > 0 and "Board: ON" or "Board: OFF"
         Q.boardBtn.BackgroundColor3 = Q.boardLvl > 0 and Color3.fromRGB(96, 68, 34) or Color3.fromRGB(34, 39, 46)
         Q.workBtn.Text = Q.workOn and "Tasks: ON" or "Tasks: OFF"
         Q.workBtn.BackgroundColor3 = Q.workOn and Color3.fromRGB(60, 80, 130) or Color3.fromRGB(34, 39, 46)
@@ -7425,7 +7492,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end)
     -- cycles OFF > Easy > up to Normal > up to Hard
     AIOHUB.on(Q.boardBtn.MouseButton1Click, function()
-        Q.boardLvl = (Q.boardLvl + 1) % 4
+        Q.boardLvl = Q.boardLvl > 0 and 0 or 99
         Q.tried.board = 0
         Q.refresh()
     end)
