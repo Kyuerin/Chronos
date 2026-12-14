@@ -1,0 +1,33 @@
+# AIO Utility Hub — project notes
+
+Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua`. Owner prefers short answers.
+
+## Executor: Solara
+- NO hookmetamethod / hookfunction / decompile. `require` returns a separate module copy (spying on modules doesn't work).
+- Works: writefile, makefolder, setclipboard, fireproximityprompt, VirtualInputManager (mouse/key events).
+- So automation = read the game's GUI on screen + simulate clicks/keys. Screen pos = AbsolutePosition + GuiService:GetGuiInset() (inset 58).
+
+## Hard rules
+- Main chunk is AT the 200-local-variable limit. Never add new top-level `local`s — put new state in existing tables: `farmExtras.STP`, `farmExtras.SAME`, `farmExtras.FC`, `FC.Q`, `tabs.NPC`.
+- Syntax check: load the whole file with Lua 5.1 `loadstring`. The only expected error is the Luau `continue` line (`if os.clock() - lastPrompt < 1 then continue end`).
+- Features share the character via `Scheduler.acquire(name, timeout)` / `release` / `Scheduler.priority` (Shards take priority).
+
+## Inspector workflow (how to get game data)
+- In game, press **Numpad 0** (or PageDown) to save a GUI snapshot `GuiSnap_*.txt` (path/class/pos/size/text of all GUI + world labels) into the Solara workspace folder.
+- "Auto" capture snapshots fishing/cooking/quest stages automatically. "Meta" dumps ReplicatedStorage.Modules.Metadata into `GameMeta/`.
+
+## Game facts
+- Remotes: `Modules.Utility.RemoteManager.Fire("GardenPlant", seed, {{pen,cell}})`, `Fire("ProduceAction","Collect",pen,dropId)`.
+- Fishing: `PlayerGui.MainGui.FishingGui.Hook`, `.Reel.Track.Zone` / `.Fish`, `.Reel.Catch.Fill`.
+- Cooking: `MainGui.CookGui.Page.Left.List.Entry_N`, `Page.Right.CookSlot.Cook`; stages in `MainGui.WorkGui.Step` text; stir needle `WorkGui.Pace.Needle` vs `Pace.Track.Good`; ingredient keys at `Workspace.World.Visuals.WorkFx.WorkCopy.Part.CookingItemKey.TextLabel`; stove prompt "Florencia's Stove"/"Cook".
+- NPCs: `Workspace.World.NPCs.<Name>.HumanoidRootPart.TalkAttachment` prompt (ActionText "Talk"). Dialogue: `PlayerGui.Dialogue.Column.Header.NpcName`, `Column.Line`, `Column.Next`; choices are labels like `#1 ["..."]` (number-key fallback if the click misses).
+- Quest panel: `MainGui.QuestGui.Panel.Window.List` → "Section" (Bar.Title "Side Quests" / "Bond Quests" = friendship) and "Quest" (Body.Content.Top.Tag.Giver, Top.Title, Top.Sum "a/b", Tasks.TaskN.Bar.What/Count).
+- Quest Board: `MainGui.QuestBoardGui.Page` → `Board.Notes.NoteN.{Hit (button), Paper.Poster/Title/Reward/Chip.Label (Easy/Normal/Hard)}`, `Footer.TakeSlot.Take`, `Header.Close`. One request at a time; turn in to the poster ("Here you go!" / "All done!"). How the board opens (world prompt?) unconfirmed.
+- Dialogue choice element: `AnswerN` Frame → `Button` (TextButton) + `Text` (label `#N ["..."]`); quest choices have a `Quest` icon, bond ones a `Bond` frame.
+- Dialogue answers: side quest "Any jobs for me?"; friendship quest "How are you?" → "Can I help you with anything?" → "You can count on me." / "So you DO need help."; turn-in "Here's what you asked for!". Avoid "Here, have some food!", picnic, "What do you like?".
+
+## Hub sections
+Ctrl wheel; section X = NPC (Quests + Fish & Cook). Auto Farm: Stand (Walk/Middle/Teleport + I–V speed), Same-seed replant, pet drops via remote every 5s. Zone Hunter: pickaxe mining, yields to Monarch Shards.
+
+## Unconfirmed
+- Reel hold direction (auto-learned in `FC.dir`).
