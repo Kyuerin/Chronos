@@ -4025,6 +4025,24 @@ function farmExtras.QF.pens()
     table.sort(list, function(a, b) return a.index < b.index end)
     return mods, list
 end
+-- your pet pens (not gardens): mods, {{index, floor, area, entries}, ...}
+function farmExtras.QF.petPens()
+    local mods = loadGameModules()
+    if not mods then return nil, {} end
+    local farm = myFarmModel()
+    local data = player:FindFirstChild("Data")
+    local uv = data and data:FindFirstChild("UnlockedPens")
+    local unlocked = uv and uv.Value or mods.FarmConfig.StartingPens
+    local list = {}
+    for _, child in ipairs(farm and farm:GetChildren() or {}) do
+        local idx, fcf, area = child:GetAttribute("PenIndex"), child:GetAttribute("Floor"), child:GetAttribute("Area")
+        if idx and typeof(fcf) == "CFrame" and typeof(area) == "Vector2" and not mods.FarmConfig.IsGarden(idx) and idx <= unlocked then
+            table.insert(list, {index = idx, floor = fcf, area = area, entries = readGardenData(mods, idx)})
+        end
+    end
+    table.sort(list, function(a, b) return a.index < b.index end)
+    return mods, list
+end
 -- every tile of those gardens: {pen, cell, pos, name, ready, kind}
 function farmExtras.QF.tiles(mods, pens)
     local now = workspace:GetServerTimeNow()
@@ -7081,6 +7099,134 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil, item
     end
+    -- ---------- ANIMAL PRODUCE: put the right animal in a pen, let it drop, take it back ----------
+    -- ProduceConfig.Items: {Name="Scute", From="Turtle"}, {Name="Golden Scute", From="Turtle", Mutation="Blessed"}
+    Q.penPets = Q.penPets or {} -- pets the hub placed: {id, pen, name, quest, task}
+    function Q.produceSource(item)
+        local cfg = Q.meta("ProduceConfig")
+        local low = item:lower()
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        for _, e in pairs(cfg and cfg.Items or {}) do
+            if type(e) == "table" and type(e.Name) == "string" and e.From then
+                for _, n in ipairs(tries) do
+                    if e.Name:lower() == n then return e.From, e.Mutation, e.Name, tonumber(e.Every) end
+                end
+            end
+        end
+        return nil
+    end
+    -- a pet of that kind in your bag (tool Name = species, attr Mutation = "Blessed" or none)
+    function Q.petTool(species, mutation)
+        local _, _, char = X.getMyRoot()
+        for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(c and c:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl:GetAttribute("Pet") and tl.Name:lower() == species:lower()
+                    and (tl:GetAttribute("Mutation") or nil) == (mutation or nil) then return tl end
+            end
+        end
+        return nil
+    end
+    -- is one already standing in a pen? (the pen's world model under Visuals.PenView)
+    function Q.petInPen(species, mutation)
+        local _, pens = farmExtras.QF.petPens()
+        for _, pen in ipairs(pens) do
+            for _, e in ipairs(pen.entries) do
+                if type(e) == "table" and e.Kind == "Pet" then
+                    local nm = tostring(e.Name or e.Pet or e.Species or ""):lower()
+                    if nm == species:lower() and (e.Mutation or nil) == (mutation or nil) then return pen, e end
+                end
+            end
+        end
+        return nil
+    end
+    function Q.doProduce(q, t, item)
+        local species, mutation, real, every = Q.produceSource(item)
+        if not species then return false, "unknown" end
+        local label = (mutation and (mutation .. " ") or "") .. species
+        local key = "t:" .. q.title .. ":" .. t.what
+        -- already placed by us, or by you: just wait for drops
+        for _, pp in pairs(Q.penPets) do
+            if pp.key == key then return false, "wait" end
+        end
+        if Q.petInPen(species, mutation) then
+            log("Quest", t.what .. ": a " .. label .. " is already in a pen, waiting for its " .. real, "info")
+            return false, "wait"
+        end
+        local tool = Q.petTool(species, mutation)
+        if not tool then
+            Q.tried[key] = os.clock() + 600
+            log("Quest", t.what .. ": no " .. label .. " in your bag (it makes " .. real .. ")", "warn")
+            return false, "nopet"
+        end
+        local mods, pens = farmExtras.QF.petPens()
+        local cap = mods and tonumber(mods.FarmConfig.PenCapacity) or 10
+        local pen
+        for _, p in ipairs(pens) do if #p.entries < cap then pen = p break end end
+        if not pen then
+            Q.tried[key] = os.clock() + 300
+            log("Quest", t.what .. ": every pen is full (" .. cap .. "/" .. cap .. "), no room for the " .. label, "warn")
+            return false, "full"
+        end
+        if Q.inCave() then Q.leaveCave() end
+        -- a free spot on the pen floor (local x/z, like the game's placer)
+        local taken = {}
+        for _, e in ipairs(pen.entries) do
+            if type(e) == "table" and e.X and e.Z then table.insert(taken, Vector2.new(e.X, e.Z)) end
+        end
+        local spot
+        local x = -pen.area.X + 1.5
+        while not spot and x <= pen.area.X - 1.5 do
+            local z = -pen.area.Y + 1.5
+            while not spot and z <= pen.area.Y - 1.5 do
+                local ok = true
+                for _, tk in ipairs(taken) do if (tk - Vector2.new(x, z)).Magnitude < 3.5 then ok = false break end end
+                if ok then spot = Vector2.new(x, z) end
+                z = z + 3.5
+            end
+            x = x + 3.5
+        end
+        spot = spot or Vector2.new(0, 0)
+        local id = tool:GetAttribute("PetId")
+        local _, hum = X.getMyRoot()
+        X.STP.tp(pen.floor:PointToWorldSpace(Vector3.new(spot.X, 0, spot.Y)) + Vector3.new(0, 0, 4))
+        if hum and tool.Parent ~= player.Character then hum:EquipTool(tool) AIOHUB.wait(0.4) end
+        local before = #pen.entries
+        pcall(mods.Remote.Fire, "PlacePet", pen.index, spot.X, spot.Y)
+        AIOHUB.wait(1)
+        local _, pens2 = farmExtras.QF.petPens()
+        local now = before
+        for _, p in ipairs(pens2) do if p.index == pen.index then now = #p.entries end end
+        if hum then hum:UnequipTools() end
+        if now <= before then
+            Q.tried[key] = os.clock() + 300
+            log("Quest", t.what .. ": couldn't place the " .. label .. " in pen " .. pen.index, "warn")
+            return false, "place"
+        end
+        table.insert(Q.penPets, {id = id, pen = pen.index, name = label, key = key, quest = q.title, task = t.what})
+        Q.tried[key] = os.clock() + 60
+        log("Quest", string.format("%s: put a %s in pen %d (drops %s every ~%ds), doing other quests meanwhile", t.what, label, pen.index, real, every or 0), "ok")
+        return true
+    end
+    -- the task is done (or gone): animals the hub put out go back in your bag
+    function Q.returnPets(quests)
+        if #Q.penPets == 0 then return end
+        local open = {}
+        for _, q in ipairs(quests) do
+            for _, t in ipairs(q.tasks) do
+                if not t.done and not q.complete then open["t:" .. q.title .. ":" .. t.what] = true end
+            end
+        end
+        local mods = farmExtras.QF.petPens()
+        for i = #Q.penPets, 1, -1 do
+            local pp = Q.penPets[i]
+            if not open[pp.key] and mods then
+                pcall(mods.Remote.Fire, "PickUpPet", pp.pen, pp.id)
+                AIOHUB.wait(0.5)
+                log("Quest", pp.task .. " done: " .. pp.name .. " back in your bag", "ok")
+                table.remove(Q.penPets, i)
+            end
+        end
+    end
     -- pet produce (Scute, Duck Egg, Milk...): a bag tool with Produce=true, or in ProduceConfig
     function Q.isProduce(item)
         local low = item:lower()
@@ -7343,11 +7489,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
                             local kind, base = Q.itemKind(item)
                             local tk, tcave = nil, nil
-                            if not kind and Q.isProduce(item) then
+                            if not kind and (Q.produceSource(item) or Q.isProduce(item)) then
                                 kind, how = "produce", "pets"
-                                Q.cant[key] = true
-                                Q.tried[key] = os.clock() + 600
-                                log("Quest", t.what .. ": comes from your pets (Pets: ON collects their drops), waiting", "info")
+                                local placed, why = Q.doProduce(q, t, item)
+                                ok = placed
+                                -- no such animal / no room: don't hold up other quests over it
+                                if not placed and why ~= "place" and why ~= "wait" then Q.cant[key] = true end
                             end
                             if not kind then tk, tcave = Q.treeKind(item) end
                             if tk then
@@ -7401,6 +7548,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         Q.busy = true
         local quests = Q.read()
         Q.show(quests)
+        pcall(Q.returnPets, quests)
         -- a helper (fishing/cooking/farm) is working on a task: leave the character alone
         -- unless something is ready to hand in (the loop stops the helper first then)
         if Q.helper then
