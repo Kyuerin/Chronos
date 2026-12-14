@@ -5977,6 +5977,22 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
 
     AIOHUB.on(FC.cookBtn.MouseButton1Click, function() FC.toggleCook() end)
+    -- the "Perfect! / Cook again / Done" page: press Done so it doesn't stay up
+    function FC.closeResult()
+        for _ = 1, 4 do
+            local mg = FC.mainGui()
+            local result = mg and FC.find(mg, "WorkGui.Result")
+            if not (result and FC.vis(result)) then return end
+            local done = result:FindFirstChild("Done")
+            local hubWas = mainFrame.Visible
+            mainFrame.Visible = false -- keep the hub from catching the click
+            AIOHUB.wait(0.05)
+            FC.clickGui(done)
+            AIOHUB.wait(0.1)
+            mainFrame.Visible = hubWas
+            AIOHUB.wait(0.8)
+        end
+    end
     function FC.toggleCook()
         FC.cooking = not FC.cooking
         FC.refreshCook()
@@ -5991,6 +6007,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         log("Cook", "Stopped: " .. tostring(res), "err")
                     end
                     FC.key(Enum.KeyCode.Space, false)
+                    FC.closeResult()
                     Scheduler.release("Cooking")
                 end
                 FC.cooking = false
@@ -6584,16 +6601,28 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
     -- what an item is: "fish", "crop" or "food" (by the game's config tables)
     function Q.itemKind(item)
-        local tries = {item, (item:gsub("ies$", "y")), (item:gsub("es$", "")), (item:gsub("s$", ""))}
+        local low = item:lower()
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        -- the table's real key for a name, ignoring case
+        local function key(tbl, n)
+            if type(tbl) ~= "table" then return nil end
+            for k in pairs(tbl) do
+                if type(k) == "string" and k:lower() == n then return k end
+            end
+            return nil
+        end
         local fish, crops, cook = Q.meta("FishingConfig"), Q.meta("CropConfig"), Q.meta("CookingConfig")
         for _, n in ipairs(tries) do
-            if fish and type(fish.Fish) == "table" and fish.Fish[n] then return "fish", n end
-            if crops and type(crops.Crops) == "table" and crops.Crops[n] then return "crop", n end
+            local k = fish and key(fish.Fish, n)
+            if k then return "fish", k end
+            k = crops and key(crops.Crops, n)
+            if k then return "crop", k end
         end
         if cook then
             for _, n in ipairs(tries) do
                 for _, v in pairs(cook) do
-                    if type(v) == "table" and v[n] ~= nil then return "food", n end
+                    local k = key(v, n)
+                    if k then return "food", k end
                 end
             end
         end
@@ -6604,8 +6633,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not h then return end
         Q.helper = nil
         if h.kind == "fish" and FC.fishing then FC.toggleFish() end
-        if h.kind == "cook" and FC.cooking then FC.toggleCook() end
-        if h.kind == "farm" and farming then stopFarm() end
+        if h.kind == "cook" then
+            if FC.cooking then FC.toggleCook() end
+            AIOHUB.wait(0.5)
+            FC.closeResult()
+        end
+        if h.kind == "farm" then
+            if farming then stopFarm() end
+            -- put the farm settings back the way they were
+            if h.savedCrops then farmCropBox.Text = h.savedCrops end
+            if h.savedSame ~= nil then farmExtras.SAME.on = h.savedSame updateFarmButtons() end
+        end
         log("Quest", "Helper " .. h.kind .. " stopped (" .. h.task .. ")", "ok")
     end
     function Q.startHelper(kind, q, t, extra)
@@ -6620,7 +6658,19 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not FC.cooking then FC.toggleCook() end
         elseif kind == "farm" then
             if Q.inCave() then Q.leaveCave() end
+            -- only that crop: harvest it and replant the same seed on the same tile until the task is done
+            local saved, savedSame
+            if extra and extra ~= "" then
+                if farming then stopFarm() AIOHUB.wait(0.5) end
+                saved, savedSame = farmCropBox.Text, farmExtras.SAME.on
+                farmCropBox.Text = extra
+                farmExtras.SAME.on = true
+                updateFarmButtons()
+            end
             if not farming then startFarm() end
+            Q.helper = {kind = kind, quest = q.title, task = t.what, since = os.clock(), savedCrops = saved, savedSame = savedSame}
+            log("Quest", "Farming only " .. tostring(extra or farmCropBox.Text) .. " (same seed) for " .. q.title, "ok")
+            return true
         else
             return false
         end
@@ -6681,13 +6731,19 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             ok = Q.startHelper("cook", q, t, dish)
                         elseif verb == "harvest" or verb == "plant" then
                             how = "farm"
-                            ok = Q.startHelper("farm", q, t)
+                            -- "Harvest 5 Cranberries" -> Cranberry (the game's crop name)
+                            local crop = (rest or ""):gsub("%s+seeds?$", "")
+                            if crop:find("any", 1, true) then crop = "any" end
+                            local kind, base = Q.itemKind(crop)
+                            local name = kind == "crop" and base or nil
+                            if crop:find("any", 1, true) or crop == "crop" or crop == "crops" or crop == "seed" or crop == "seeds" then name = nil end
+                            ok = Q.startHelper("farm", q, t, name)
                         elseif verb == "bring" or verb == "have" or verb == "get" then
                             local item = t.what:match("^%s*%a+%s+%a*%s*%d+%s+(.-)%s*$") or rest or ""
                             local kind, base = Q.itemKind(item)
                             how = kind or "?"
                             if kind == "fish" then ok = Q.startHelper("fish", q, t)
-                            elseif kind == "crop" then ok = Q.startHelper("farm", q, t)
+                            elseif kind == "crop" then ok = Q.startHelper("farm", q, t, base)
                             elseif kind == "food" then ok = Q.startHelper("cook", q, t, base) end
                         end
                         if ok then return true end
