@@ -7027,7 +7027,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
 
     -- ---------- REPAIR: the Anvil (prompt "Repair") ----------
-    function Q.doRepair(q, t)
+    function Q.anvilWindow(q, t)
         if Q.inCave() then Q.leaveCave() end
         local pr
         for _, d in ipairs((workspace:FindFirstChild("World") or workspace):GetDescendants()) do
@@ -7060,6 +7060,286 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not done then log("Quest", "Repair: opened the Anvil, but can't drive its window yet (see trace)", "warn") end
         return done
     end
+    -- ---------- REPAIR (AnvilRepair remote) ----------
+    -- tools live in Data.Swords/Axes/Pickaxes/Scythes (JSON {Id, Name, Durability}); a tool can only be repaired
+    -- when worn, so use the cheapest one once (Wooden < Stone < Copper ...), then repair it with its material.
+    function Q.anvilTools(kinds)
+        local ac = Q.meta("AnvilConfig")
+        if not ac then return {} end
+        local tier = {}
+        for i, m in pairs(ac.MaterialOrder or {}) do tier[m] = tonumber(i) end
+        local out = {}
+        for _, kind in ipairs(kinds) do
+            local okJ, list = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(player.Data[ac.DataKeys[kind]].Value)
+            end)
+            for _, e in ipairs(okJ and type(list) == "table" and list or {}) do
+                if type(e) == "table" and type(e.Id) == "string" and type(e.Name) == "string" then
+                    local okM, max = pcall(ac.MaxDurability, kind, e.Name)
+                    max = okM and tonumber(max) or 0
+                    local pre = e.Name:match("^(%S+)")
+                    local mat = ac.Materials and ac.Materials[pre]
+                    if max > 0 and mat then
+                        table.insert(out, {kind = kind, id = e.Id, name = e.Name, max = max,
+                            left = math.floor(tonumber(e.Durability) or max), tier = tier[pre] or 99, mat = mat.Name})
+                    end
+                end
+            end
+        end
+        table.sort(out, function(a, b) if a.tier ~= b.tier then return a.tier < b.tier end return a.left < b.left end)
+        return out
+    end
+    function Q.toolLeft(tl)
+        for _, e in ipairs(Q.anvilTools({tl.kind})) do if e.id == tl.id then return e.left, e.max end end
+        return nil
+    end
+    -- hold that exact tool from the bag
+    function Q.holdTool(tl)
+        local _, hum, char = X.getMyRoot()
+        local pick
+        for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, x in ipairs(c and c:GetChildren() or {}) do
+                if x:IsA("Tool") and x.Name == tl.name then
+                    for _, a in ipairs({"Id", "ToolId", "ItemId"}) do if x:GetAttribute(a) == tl.id then return (x.Parent ~= char and hum and hum:EquipTool(x)) or x end end
+                    pick = pick or x
+                end
+            end
+        end
+        if pick and hum and pick.Parent ~= char then hum:EquipTool(pick) AIOHUB.wait(0.3) end
+        return pick
+    end
+    -- use the tool once (sword/scythe: hit a monster, axe: a tree, pickaxe: a rock) until it loses durability
+    function Q.wearTool(tl)
+        local start = Q.toolLeft(tl)
+        if not start then return false end
+        if Q.inCave() then Q.leaveCave() end
+        local function targets()
+            local out = {}
+            if tl.kind == "Sword" or tl.kind == "Scythe" then
+                local root = X.getMyRoot()
+                local best, bd
+                for _, m in ipairs(game:GetService("CollectionService"):GetTagged("Monster")) do
+                    if m:IsA("Model") and Q.alive(m) then
+                        local ok, cf = pcall(m.GetPivot, m)
+                        if ok then
+                            local d = root and (cf.Position - root.Position).Magnitude or 0
+                            if not bd or d < bd then best, bd = m, d end
+                        end
+                    end
+                end
+                if best then table.insert(out, {monster = best}) end
+            end
+            if tl.kind == "Pickaxe" then for _, r in ipairs(Q.rocks()) do table.insert(out, r) break end end
+            if tl.kind == "Axe" or tl.kind == "Scythe" or #out == 0 then for _, r in ipairs(Q.trees()) do table.insert(out, r) break end end
+            return out
+        end
+        for _ = 1, 3 do
+            local tg = targets()[1]
+            if not tg then break end
+            local tool = Q.holdTool(tl)
+            if not tool then log("Quest", "Repair: " .. tl.name .. " isn't in your bag", "warn") return false end
+            for _ = 1, 6 do
+                local pos
+                if tg.monster then
+                    local ok, cf, size = pcall(tg.monster.GetBoundingBox, tg.monster)
+                    if not ok then break end
+                    local r = X.getMyRoot()
+                    if r then r.AssemblyLinearVelocity = Vector3.zero r.CFrame = CFrame.new(cf.Position + Vector3.new(0, size.Y / 2 + 2.5, 0)) end
+                    pos = cf.Position
+                else
+                    Q.standAtTree(tg)
+                    pos = tg.cf.Position - Vector3.new(0, tg.size.Y / 2 - 3, 0)
+                end
+                AIOHUB.wait(0.2)
+                SH.swing(Q.holdTool(tl) or tool, pos)
+                AIOHUB.wait(0.5)
+                local now = Q.toolLeft(tl)
+                if now and now < start then
+                    log("Quest", "Repair: used the " .. tl.name .. " once (" .. now .. "/" .. tl.max .. ")", "ok")
+                    return true
+                end
+            end
+        end
+        log("Quest", "Repair: couldn't wear the " .. tl.name .. " (nothing to hit?)", "warn")
+        return false
+    end
+    function Q.doRepair(q, t)
+        local w = t.what:lower()
+        local kinds = {}
+        for _, k in ipairs({"Pickaxe", "Scythe", "Sword", "Axe"}) do
+            local lk = k:lower()
+            if w:find(lk, 1, true) and not (lk == "axe" and w:find("pickaxe", 1, true) and not w:gsub("pickaxe", ""):find("axe", 1, true)) then table.insert(kinds, k) end
+        end
+        if w:find("rod", 1, true) then log("Quest", "Repair: fishing rods can't go on the Anvil", "warn") return false end
+        if #kinds == 0 then kinds = {"Sword", "Axe", "Pickaxe", "Scythe"} end
+        Q.repairBad = Q.repairBad or {}
+        local did = false
+        for _ = 1, 6 do
+            if not (Q.on or Q.manual) then break end
+            local st = Q.taskState(q, t)
+            if not st or st.done then break end
+            -- cheapest tool we haven't failed on
+            local tl
+            for _, e in ipairs(Q.anvilTools(kinds)) do if not Q.repairBad[e.id] then tl = e break end end
+            if not tl then log("Quest", "Repair: no tool to repair (" .. table.concat(kinds, "/") .. ")", "warn") break end
+            Q.info.Text = "Repair for " .. q.title .. ": " .. tl.name
+            if tl.left >= tl.max and not Q.wearTool(tl) then Q.repairBad[tl.id] = true else
+                local _, hum = X.getMyRoot()
+                if hum then hum:UnequipTools() end
+                if Q.inCave() then Q.leaveCave() end
+                local pr
+                for _, d in ipairs((workspace:FindFirstChild("World") or workspace):GetDescendants()) do
+                    if d:IsA("ProximityPrompt") and d.ActionText:lower():find("repair", 1, true) then pr = d break end
+                end
+                if not pr then log("Quest", "Repair: Anvil not found", "warn") return did end
+                Q.goTo(pr)
+                AIOHUB.wait(0.3)
+                local mods = loadGameModules and loadGameModules()
+                local rm = mods and mods.Remote
+                if rm then pcall(rm.Fire, "AnvilRepair", tl.kind, tl.id, tl.mat) end
+                AIOHUB.wait(1.2)
+                local now = Q.toolLeft(tl)
+                if now and now > tl.left or (Q.toolLeft(tl) or 0) >= tl.max then
+                    log("Quest", "Repaired " .. tl.name .. " with " .. tl.mat, "ok")
+                    did = true
+                else
+                    Q.repairBad[tl.id] = true
+                    log("Quest", "Repair: " .. tl.name .. " didn't repair (need " .. tl.mat .. "? locked?)", "warn")
+                end
+            end
+        end
+        local st = Q.taskState(q, t)
+        return did or not st or st.done
+    end
+
+    -- ---------- BREED: two of the same (not Mythic) in a pen, fed the food you have most of ----------
+    function Q.lockPet(id)
+        local ok, err = pcall(function()
+            local il = require(game:GetService("ReplicatedStorage").Modules.Utility.ItemLocks)
+            if not il.IsLocked("Pets", id) then il.Set("Pets", id, true) end
+        end)
+        log("Quest", ok and ("Locked the Prismatic baby (" .. id .. ")") or ("Couldn't lock pet " .. id .. ": " .. tostring(err)), ok and "ok" or "warn")
+    end
+    function Q.bagPets()
+        local out = {}
+        local _, _, char = X.getMyRoot()
+        for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(c and c:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl:GetAttribute("Pet") and tl:GetAttribute("PetId") then out[tl:GetAttribute("PetId")] = tl end
+            end
+        end
+        return out
+    end
+    function Q.doBreed(q, t)
+        local mods, pens = farmExtras.QF.petPens()
+        if not mods then return false, "mods" end
+        local pc, bc = Q.meta("PetConfig"), Q.meta("BreedConfig")
+        local now = workspace:GetServerTimeNow()
+        local function okPet(e)
+            if type(e) ~= "table" or e.Kind ~= "Pet" or not e.Id then return false end
+            local sp = tostring(e.Name or "")
+            local info = pc and pc.Pets and pc.Pets[sp]
+            if (info and info.Rarity == "Mythic") or e.Rarity == "Mythic" then return false end
+            if mods.FieldData and mods.FieldData.Growth then
+                local okG, g = pcall(mods.FieldData.Growth, e, now)
+                if okG and tonumber(g) and g < 1 then return false end -- babies can't breed
+            end
+            if bc and bc.Resting then
+                local okR, r = pcall(bc.Resting, e, now)
+                if okR and r then return false end
+            end
+            return true
+        end
+        -- 1) a pen that already has two of a kind
+        local pen, pair
+        for _, p in ipairs(pens) do
+            local by = {}
+            for _, e in ipairs(p.entries) do
+                if okPet(e) then
+                    by[e.Name] = by[e.Name] or {}
+                    table.insert(by[e.Name], e)
+                    if #by[e.Name] >= 2 and not pair then pen, pair = p, {by[e.Name][1], by[e.Name][2]} end
+                end
+            end
+        end
+        if not pair then
+            log("Quest", t.what .. ": no pen has two of the same animal (not Mythic, grown up, not resting)", "warn")
+            return false, "nopair"
+        end
+        -- 2) the food you have the most of (Data.Crops)
+        local food, count = nil, 0
+        pcall(function()
+            local crops = game:GetService("HttpService"):JSONDecode(player.Data.Crops.Value)
+            for n, c in pairs(crops) do c = tonumber(c) or 0 if c > count then food, count = n, c end end
+        end)
+        if not food then log("Quest", t.what .. ": no crops to feed with", "warn") return false, "nofood" end
+        local before = {}
+        for _, p in ipairs(pens) do for _, e in ipairs(p.entries) do if type(e) == "table" and e.Id then before[e.Id] = true end end end
+        for id in pairs(Q.bagPets()) do before[id] = true end
+        Q.info.Text = "Breeding two " .. pair[1].Name .. " with " .. food .. "..."
+        log("Quest", string.format("%s: feeding two %s in pen %d with %s (you have %d)", t.what, pair[1].Name, pen.index, food, count), "ok")
+        if Q.inCave() then Q.leaveCave() end
+        X.STP.tp(pen.floor.Position + Vector3.new(0, 3, 0))
+        pcall(mods.Remote.Fire, "FeedPicked", pen.index, {pair[1].Id, pair[2].Id}, food, 1)
+        -- wait for the baby (in the pen, or in the bag when the pen is full)
+        local baby, babyPen, babyTool
+        local t0 = os.clock()
+        while not baby and os.clock() - t0 < (tonumber(bc and bc.LoveTime) or 30) + 20 do
+            AIOHUB.wait(2)
+            local _, pens2 = farmExtras.QF.petPens()
+            for _, p in ipairs(pens2) do
+                for _, e in ipairs(p.entries) do
+                    if type(e) == "table" and e.Kind == "Pet" and e.Id and not before[e.Id] then baby, babyPen = e, p.index end
+                end
+            end
+            for id, tl in pairs(Q.bagPets()) do
+                if not before[id] then baby, babyTool = {Id = id, Name = tl.Name, Mutation = tl:GetAttribute("Mutation")}, tl end
+            end
+        end
+        if not baby then
+            log("Quest", t.what .. ": no baby yet (fed, they may need another try later)", "warn")
+            return false, "wait"
+        end
+        if babyPen then pcall(mods.Remote.Fire, "PickUpPet", babyPen, baby.Id) AIOHUB.wait(0.8) end
+        local mut = tostring(baby.Mutation or "")
+        log("Quest", "Baby " .. (mut ~= "" and (mut .. " ") or "") .. tostring(baby.Name) .. " is in your bag", "ok")
+        if mut:lower():find("prism") or mut:lower():find("rainbow") then
+            Q.lockPet(baby.Id)
+        else
+            Q.sellBaby(baby)
+        end
+        return true
+    end
+    -- sell the baby at Eino: only with "allow sell" in Extra, and only that one pet
+    function Q.sellBaby(baby)
+        if not Q.pickBox.Text:lower():find("allow sell", 1, true) then
+            log("Quest", "Baby kept: type 'allow sell' in Extra to let the hub sell babies", "info")
+            return
+        end
+        local tl = Q.bagPets()[baby.Id]
+        if not tl then return end
+        local _, hum = X.getMyRoot()
+        if hum then hum:EquipTool(tl) AIOHUB.wait(0.3) end
+        Q.travel("Sell")
+        local pr = Q.talkPrompt("Eino")
+        if pr then Q.goTo(pr) end
+        player:SetAttribute("OpenPanel", "SellPetsHeld")
+        AIOHUB.wait(1.5)
+        -- record the window; the button gets driven in the next update
+        pcall(function()
+            local sg = player.PlayerGui:FindFirstChild("SellGui", true)
+            local names = {}
+            for _, d in ipairs(sg and sg:GetDescendants() or {}) do
+                if d:IsA("GuiButton") and FC.vis(d) then table.insert(names, FC.TR.path(d) .. " \"" .. FC.TR.textOf(d):sub(1, 24) .. "\"") end
+                if #names > 30 then break end
+            end
+            log("Quest", "Sell window (pets): " .. table.concat(names, ", "), "info")
+        end)
+        player:SetAttribute("OpenPanel", nil)
+        if hum then hum:UnequipTools() end
+        log("Quest", "Baby " .. tostring(baby.Name) .. " left in your bag (pet selling isn't wired yet, see trace)", "warn")
+    end
+
     -- ---------- SELL: Eino at the Sell Shop ----------
     function Q.doSell(q, t)
         local key = "t:" .. q.title .. ":" .. t.what
@@ -7153,15 +7433,16 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- BondConfig.Friends[key] (NPC model attr "Dialogue"), last meal time in Data.Bonds (BondConfig.Decode).Meal[key],
     -- ready again after BondConfig.MealEvery. Hold a dish + "Here, have some food!".
     Q.RANK = {Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5, Mythic = 6, Event = 6}
-    function Q.mealReady()
+    function Q.mealReady(gift)
+        gift = gift or "Meal"
         local bc = Q.meta("BondConfig")
         if not bc then return {} end
         local data = player:FindFirstChild("Data")
         local bv = data and data:FindFirstChild("Bonds")
         local okD, bonds = pcall(bc.Decode, bv and bv.Value)
         if not okD or type(bonds) ~= "table" then bonds = {} end
-        local meals = type(bonds.Meal) == "table" and bonds.Meal or {}
-        local every = tonumber(bc.MealEvery) or 21600
+        local meals = type(bonds[gift]) == "table" and bonds[gift] or {}
+        local every = tonumber(bc[gift .. "Every"]) or 21600
         local now = workspace:GetServerTimeNow()
         local out = {}
         local npcs = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("NPCs")
@@ -7249,9 +7530,32 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         pcall(FC.closeResult)
         return (Q.bagCounts()[name] or 0) > before
     end
+    -- "Present: Would love one!": hold a Christmas Gift and pick "Here, this is for you!"
+    function Q.givePresents()
+        local given = 0
+        for _, f in ipairs(Q.mealReady("Present")) do
+            if not (Q.on or Q.manual) then break end
+            local gift
+            local _, _, char = X.getMyRoot()
+            for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+                for _, tl in ipairs(c and c:GetChildren() or {}) do
+                    if tl:IsA("Tool") and tl.Name == "Christmas Gift" then gift = tl end
+                end
+            end
+            if not gift then log("Quest", "Present ready for " .. f.name .. ", but no Christmas Gift in your bag", "warn") break end
+            Q.info.Text = "Giving a Christmas Gift to " .. f.name .. "..."
+            Q.talk(f.name, {words = {"this is for you"}, keepTool = true, equip = gift})
+            log("Quest", "Gave a Christmas Gift to " .. f.name, "ok")
+            given = given + 1
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        return given
+    end
     function Q.giveMeals()
+        local gp = Q.givePresents()
         local ready = Q.mealReady()
-        if #ready == 0 then return 0 end
+        if #ready == 0 then return gp end
         local food, rank = Q.bestFood()
         -- cook something rarer when the bag only has plain food (Mythic golden dishes first)
         local cands = Q.bestCookable(#ready) or {}
@@ -7640,6 +7944,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         elseif verb == "repair" then
                             how = "repair"
                             ok = Q.doRepair(q, t)
+                        elseif verb == "breed" then
+                            how = "breed"
+                            local bred, why = Q.doBreed(q, t)
+                            ok = bred
+                            if why == "nopair" or why == "nofood" then Q.cant[key] = true end
                         elseif verb == "chop" then
                             how = "chop"
                             ok = Q.doChop(q, t)
