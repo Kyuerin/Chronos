@@ -6553,13 +6553,43 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
     Q.DIFF = {easy = 1, normal = 2, hard = 3}
     -- the six notes: {poster, title, diff, crackles, hit}
+    -- today's finished board requests, from Data.QuestBoard ({"Day":..,"List":[{"Id":..,"Done":..}]})
+    function Q.boardDoneTitles()
+        local out = {}
+        pcall(function()
+            local v = player.Data.QuestBoard.Value
+            local data = game:GetService("HttpService"):JSONDecode(v)
+            local cfg = Q.meta("QuestBoardConfig")
+            local reqs = cfg and cfg.Requests or {}
+            local doneIds = {}
+            for _, e in ipairs(type(data.List) == "table" and data.List or {}) do
+                if type(e) == "table" and (e.Done or e.Completed or e.Claimed or e.Finished or e.Turned) then doneIds[e.Id] = true end
+            end
+            for _, id in ipairs(type(data.Done) == "table" and data.Done or {}) do doneIds[id] = true end
+            for k, r in pairs(reqs) do
+                local id = type(r) == "table" and (r.Id or k) or k
+                if doneIds[id] and type(r) == "table" and r.Title then out[r.Title] = true end
+            end
+        end)
+        return out
+    end
     function Q.boardNotes(page)
         local out = {}
         local notes = FC.find(page, "Board.Notes")
         for _, n in ipairs(notes and notes:GetChildren() or {}) do
             local paper, hit = n:FindFirstChild("Paper"), n:FindFirstChild("Hit")
             local title = paper and paper:FindFirstChild("Title")
-            if title and hit and FC.vis(n) then
+            -- finished today: the note shows a "DONE" stamp, or the save data says so
+            local done = false
+            for _, d in ipairs(n:GetDescendants()) do
+                if (d:IsA("TextLabel") or d:IsA("ImageLabel")) and FC.vis(d) then
+                    local tx = d:IsA("TextLabel") and d.Text:upper() or ""
+                    local nm = d.Name:lower()
+                    if tx == "DONE" or tx == "DONE!" or ((nm:find("stamp") or nm == "done" or nm:find("check")) and d.Visible) then done = true break end
+                end
+            end
+            if title and Q.boardDoneTitles()[title.Text] then done = true end
+            if title and hit and FC.vis(n) and not done then
                 local poster = paper:FindFirstChild("Poster")
                 local chip = FC.find(paper, "Chip.Label")
                 local reward = paper:FindFirstChild("Reward")
