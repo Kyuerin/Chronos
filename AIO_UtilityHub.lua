@@ -6755,7 +6755,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         Q.info.Text = "Fighting for " .. q.title .. ": " .. t.what
         local kills, miss = 0, 0
-        while (Q.on or Q.manual) and miss < 8 do
+        while (Q.on or Q.manual) and miss < 3 do
             if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
             -- stop once the quest panel says this task is done
             local done = false
@@ -6772,12 +6772,16 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 Q.info.Text = string.format("%s: %d down (%s)", t.what, kills, Q.monsterName(m))
             else
                 miss = miss + 1
-                AIOHUB.wait(3) -- respawns
+                AIOHUB.wait(2) -- a moment for one to pop in; otherwise come back later
             end
         end
         local _, hum = X.getMyRoot()
         if hum then hum:UnequipTools() end
-        log("Quest", t.what .. ": " .. kills .. " defeated", kills > 0 and "ok" or "warn")
+        -- none left (spawn timer): do other quests meanwhile, come back in 90s
+        local st = Q.taskState(q, t)
+        local left = st and not st.done
+        if left then Q.tried["t:" .. q.title .. ":" .. t.what] = os.clock() + 90 end
+        log("Quest", t.what .. ": " .. kills .. " defeated" .. (left and " - none left, doing other quests, back in 90s" or ""), kills > 0 and "ok" or "info")
         return kills > 0
     end
 
@@ -7345,7 +7349,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         end
                         if ok then return true end
                         -- can't do this one (yet): don't retry for a while
-                        Q.tried[key] = os.clock() + ((how == "fight" or how == "chop") and 20 or how and 300 or 1800)
+                        Q.tried[key] = math.max(Q.tried[key] or 0, os.clock() + (how == "fight" and 90 or how == "chop" and 20 or how and 300 or 1800))
                         if not how or how == "?" then
                             Q.cant[key] = true -- doesn't hold up taking new quests
                             log("Quest", "Can't auto-do: " .. t.what .. " (" .. q.giver .. ")", "warn")
@@ -7371,7 +7375,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, q in ipairs(quests) do
             if not q.complete then
                 for _, t in ipairs(q.tasks) do
-                    if not t.done and not Q.cant["t:" .. q.title .. ":" .. t.what] then n = n + 1 end
+                    -- tasks waiting on a timer (monster respawns...) don't hold up new quests
+                    local key = "t:" .. q.title .. ":" .. t.what
+                    if not t.done and not Q.cant[key] and (Q.tried[key] or 0) < os.clock() then n = n + 1 end
                 end
             end
         end
