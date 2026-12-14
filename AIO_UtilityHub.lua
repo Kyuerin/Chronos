@@ -5012,8 +5012,20 @@ local function runFarmPass(pass)
 
     local onlyReady = farmExtras.readyFloors
     farmExtras.readyFloors = nil
+    -- someone with priority (pet droppings, presents) is waiting: hand the character over between gardens
+    farmExtras.handOver = farmExtras.handOver or function()
+        local p = Scheduler.priority
+        if not p or p == "Farm" or Scheduler.owner ~= "Farm" then return end
+        setFarmStatus("Letting " .. tostring(p) .. " go first")
+        Scheduler.release("Farm")
+        local t0 = os.clock()
+        AIOHUB.wait(0.3)
+        while farming and Scheduler.priority and Scheduler.priority ~= "Farm" and os.clock() - t0 < 90 do AIOHUB.wait(0.25) end
+        Scheduler.acquire("Farm", nil)
+    end
     for i, floor in ipairs(floors) do
         if not farming then break end
+        farmExtras.handOver()
         if onlyReady and not onlyReady[floor] then
             -- this garden isn't ripe yet: skip it this pass
         else
@@ -10734,15 +10746,23 @@ local function startPets()
         local lastFull = 0
         while petCollect and my == petLoopId do
             -- 1) remote collect: no waiting for the farm, it doesn't touch the character
-            local ok, err = pcall(collectPets, true)
-            if not ok then log("Pets", "Remote collect failed: " .. tostring(err), "err") end
-            -- 2) once a minute, when the character happens to be free: the full pass
-            --    (also grabs drops that aren't in your data, by their Collect prompt)
-            if os.clock() - lastFull > 60 and not Scheduler.busyFor("Pets") and Scheduler.acquire("Pets", 0.1) then
-                lastFull = os.clock()
-                local okF, errF = pcall(collectPets)
-                if not okF then log("Pets", "Collect failed: " .. tostring(errF), "err") end
-                Scheduler.release("Pets")
+            local ok, sent = pcall(collectPets, true)
+            if not ok then log("Pets", "Remote collect failed: " .. tostring(sent), "err") sent = 0 end
+            -- 2) drops waiting (the server refuses far-away collects) or a minute gone by: the full pass.
+            --    It cuts in front of the farm like presents do: the farm hands over at its next step,
+            --    we hop to the drops and back, then the farm carries on.
+            local due = (tonumber(sent) or 0) > 0 or os.clock() - lastFull > 60
+            -- only cuts in front of the farm (quests / zone hunter etc. aren't interrupted)
+            local o = Scheduler.owner
+            if due and (o == nil or o == "Farm" or o == "Pets") and (not Scheduler.priority or Scheduler.priority == "Pets") then
+                Scheduler.priority = "Pets"
+                if Scheduler.acquire("Pets", 90) then
+                    lastFull = os.clock()
+                    local okF, errF = pcall(collectPets)
+                    if not okF then log("Pets", "Collect failed: " .. tostring(errF), "err") end
+                    Scheduler.release("Pets")
+                end
+                if Scheduler.priority == "Pets" then Scheduler.priority = nil end
             end
             local every = math.max(tonumber(petEveryBox.Text) or 5, 2) -- seconds (2s minimum)
             local t0 = os.clock()
