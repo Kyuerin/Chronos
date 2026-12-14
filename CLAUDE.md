@@ -26,6 +26,7 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 - Map travel: `player:SetAttribute("OpenPanel","Map")` opens `MainGui.MapGui.Page`; click `Panel.Pins.<Place>.Button` (Farm, Sell, Seeds, Eggs, Fishing, Smithy, Cave, QuestBoard, Cooking, Enchanting; in cave CaveExit/Elevator/Cauldron; Deepslate LiftDown/DeepExit). `player:GetAttribute("Travelling")` while gliding; `Lighting:GetAttribute("InCave")`.
 - Monsters: CollectionService tag "Monster", attrs Monster (name), Health, MaxHealth, Dead. Land: Boar, Giant Boar, Wild Fowl. Deepslate (Layer2): Deep Lurker, Deepslate Skeleton, Great Slate Mole, Lichen Bat, Slate Crawler, Slate Monarch, Slatling. Others in cave layer 1. Juan's quests (Cave1–15) are Defeat tasks.
 - Quest task types (QuestConfig.Types): Defeat, Catch, Cook, Harvest, Plant, Mine, Break, Chop, Sell, Have/Bring, Hatch, Feed, Collect, Craft, Repair...
+- NPC quest mark: `NPCs.<Model>.HumanoidRootPart.Overhead` (or `OverheadLink.Value`) `.QuestMark` → the visible child is the state: `Offer` (!), `Active` (grey ?, quest in progress), `Done` (hand in).
 - Dialogue choice element: `AnswerN` Frame → `Button` (TextButton) + `Text` (label `#N ["..."]`); quest choices have a `Quest` icon, bond ones a `Bond` frame.
 - Dialogue answers: side quest "Any jobs for me?"; friendship quest "How are you?" → "Can I help you with anything?" → "You can count on me." / "So you DO need help."; turn-in "Here's what you asked for!". Avoid "Here, have some food!", picnic, "What do you like?".
 

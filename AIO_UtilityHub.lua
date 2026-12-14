@@ -6121,6 +6121,29 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return nil
     end
 
+    -- the mark over an NPC's head: "offer" (new quest), "active" (grey ?, already have it),
+    -- "done" (ready to hand in), "none" (no mark), or nil if the overhead isn't loaded
+    function Q.mark(name)
+        local pr = Q.talkPrompt(name)
+        local npcs = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("NPCs")
+        local model = pr
+        while model and model.Parent ~= npcs do model = model.Parent end
+        local hrp = model and model:FindFirstChild("HumanoidRootPart")
+        if not hrp then return nil end
+        local link = hrp:FindFirstChild("OverheadLink")
+        local oh = hrp:FindFirstChild("Overhead") or (link and link:IsA("ObjectValue") and link.Value)
+        local qm = oh and oh:FindFirstChild("QuestMark")
+        if not qm then return nil end
+        for _, c in ipairs(qm:GetChildren()) do
+            if c:IsA("GuiObject") and c.Visible then
+                local n = c.Name:lower()
+                if n == "ready" then n = "done" end
+                return n
+            end
+        end
+        return "none"
+    end
+
     function Q.dialogue()
         local pg = player:FindFirstChild("PlayerGui")
         return pg and pg:FindFirstChild("Dialogue")
@@ -6691,10 +6714,20 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         -- 2) take new quests from NPCs that don't have one running
         for _, name in ipairs(Q.words(Q.npcBox)) do
             if not (Q.on or Q.manual) then break end
-            local wantSide = not hasSide[name] and (Q.tried["s:" .. name] or 0) < os.clock()
+            local pretty = name:gsub("^%l", string.upper)
+            -- the mark over their head: grey ? = already on their quest, ! = new one, done = hand it in
+            local mark = Q.mark(pretty)
+            if mark == "done" and (Q.tried["in:" .. name] or 0) < os.clock() then
+                Q.info.Text = "Handing in to " .. pretty .. "..."
+                Q.talk(pretty, {})
+                Q.tried["in:" .. name] = os.clock() + 60
+                did = did + 1
+                mark = Q.mark(pretty)
+            end
+            local wantSide = not hasSide[name] and mark ~= "active"
+                and (mark == "offer" or (Q.tried["s:" .. name] or 0) < os.clock())
             local wantFriend = Q.friendOn and not hasFriend[name] and (Q.tried["f:" .. name] or 0) < os.clock()
             if wantSide or wantFriend then
-                local pretty = name:gsub("^%l", string.upper)
                 Q.info.Text = "Asking " .. pretty .. " for a quest..."
                 local _, got = Q.talk(pretty, {side = wantSide, friend = wantFriend})
                 got = got or {}
