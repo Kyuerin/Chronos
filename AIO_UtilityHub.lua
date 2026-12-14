@@ -4003,6 +4003,93 @@ local function remotePlantPass(floor, cropList)
 end
 
 -- ==========================================
+-- QUEST CROPS: one crop only, tile by tile (used by the Quests page for
+-- "Harvest 5 Cranberries" etc.). Never touches the rest of the garden.
+-- ==========================================
+farmExtras.QF = {}
+-- your unlocked gardens: mods, {{index, floor CFrame}, ...}
+function farmExtras.QF.pens()
+    local mods = loadGameModules()
+    if not mods then return nil, {} end
+    local farm = myFarmModel()
+    local data = player:FindFirstChild("Data")
+    local uv = data and data:FindFirstChild("UnlockedPens")
+    local unlocked = uv and uv.Value or mods.FarmConfig.StartingPens
+    local list = {}
+    for _, child in ipairs(farm and farm:GetChildren() or {}) do
+        local idx, fcf = child:GetAttribute("PenIndex"), child:GetAttribute("Floor")
+        if idx and typeof(fcf) == "CFrame" and mods.FarmConfig.IsGarden(idx) and idx <= unlocked then
+            table.insert(list, {index = idx, floor = fcf})
+        end
+    end
+    table.sort(list, function(a, b) return a.index < b.index end)
+    return mods, list
+end
+-- every tile of those gardens: {pen, cell, pos, name, ready, kind}
+function farmExtras.QF.tiles(mods, pens)
+    local now = workspace:GetServerTimeNow()
+    local out = {}
+    for _, pen in ipairs(pens) do
+        local data = readGardenData(mods, pen.index)
+        for cell = 1, mods.GardenData.Cells() do
+            local okAt, entry = pcall(mods.GardenData.At, data, cell)
+            local okS, soil = pcall(mods.GardenData.Soil, cell)
+            local t = {pen = pen, cell = cell, pos = okS and pen.floor:PointToWorldSpace(soil) or pen.floor.Position}
+            if okAt and entry then
+                t.name = farmExtras.SAME.entryName(entry)
+                if type(entry) == "table" then
+                    t.kind = entry.Kind
+                    local placed, grow = tonumber(entry.PlacedAt), tonumber(entry.GrowTime)
+                    t.ready = (placed and grow and placed + grow <= now) and true or false
+                end
+            end
+            table.insert(out, t)
+        end
+    end
+    return out
+end
+-- harvest the crop growing on one tile (stand on it, fire its Harvest prompt)
+function farmExtras.QF.harvest(tile)
+    local _, hum = getMyRoot()
+    if hum then hum:UnequipTools() end -- Harvest prompts are off while you hold a tool
+    farmExtras.STP.tp(tile.pos)
+    AIOHUB.wait(0.35)
+    local visuals = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Visuals")
+    local gv = visuals and visuals:FindFirstChild("GardenView")
+    local best, bd
+    for _, d in ipairs((gv or workspace):GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled and d.ActionText:lower():find("harvest", 1, true) then
+            local p = promptPos(d)
+            local dist = p and Vector3.new(p.X - tile.pos.X, 0, p.Z - tile.pos.Z).Magnitude
+            if dist and dist < 4 and (not bd or dist < bd) then best, bd = d, dist end
+        end
+    end
+    if not best then return false end
+    if not (type(fireproximityprompt) == "function" and pcall(fireproximityprompt, best)) then
+        pcall(function() best:InputHoldBegin() end)
+        AIOHUB.wait((best.HoldDuration or 0) + 0.05)
+        pcall(function() best:InputHoldEnd() end)
+    end
+    AIOHUB.wait(0.4)
+    return true
+end
+-- plant one seed on each of these tiles (remote, from right next to each tile)
+function farmExtras.QF.plant(mods, crop, tiles)
+    local seed = equipSeed({crop:lower()})
+    if not seed then return 0, "no " .. crop .. " seeds in your bag" end
+    local sent = 0
+    for _, t in ipairs(tiles) do
+        farmExtras.STP.tp(t.pos)
+        AIOHUB.wait(0.2)
+        if pcall(mods.Remote.Fire, "GardenPlant", seed.Name, {{t.pen.index, t.cell}}) then sent = sent + 1 end
+        AIOHUB.wait(0.15)
+    end
+    local _, hum = getMyRoot()
+    if hum then hum:UnequipTools() end
+    return sent
+end
+
+-- ==========================================
 -- SANTA PRESENTS: pick up "Present from Santa" gifts while the farm runs.
 -- Prompts are collected once, then new ones are caught by an event (cheap).
 -- Grabbed at the start of every pass and during the wait between passes.
@@ -6658,18 +6745,68 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if not FC.cooking then FC.toggleCook() end
         elseif kind == "farm" then
             if Q.inCave() then Q.leaveCave() end
-            -- only that crop: harvest it and replant the same seed on the same tile until the task is done
-            local saved, savedSame
-            if extra and extra ~= "" then
-                if farming then stopFarm() AIOHUB.wait(0.5) end
-                saved, savedSame = farmExtras.cropBox.Text, farmExtras.SAME.on
-                farmExtras.cropBox.Text = extra
-                farmExtras.SAME.on = true
-                farmExtras.updateButtons()
+            if not (extra and extra ~= "") then
+                -- "any crop": the normal farm does it
+                if not farming then startFarm() end
+                Q.helper = {kind = kind, quest = q.title, task = t.what, since = os.clock()}
+                log("Quest", "Farming (any crop) for " .. q.title, "ok")
+                return true
             end
-            if not farming then startFarm() end
-            Q.helper = {kind = kind, quest = q.title, task = t.what, since = os.clock(), savedCrops = saved, savedSame = savedSame}
-            log("Quest", "Farming only " .. tostring(extra or farmExtras.cropBox.Text) .. " (same seed) for " .. q.title, "ok")
+            -- one crop only: never runs the normal farm, never touches other crops
+            if farming then stopFarm() AIOHUB.wait(0.5) end
+            local h = {kind = "qfarm", quest = q.title, task = t.what, since = os.clock()}
+            Q.helper = h
+            local want = extra:lower()
+            local planting = t.what:lower():match("^%s*plant") ~= nil
+            log("Quest", "Growing only " .. extra .. " for " .. q.title .. " (" .. t.what .. ")", "ok")
+            AIOHUB.spawn(function()
+                local warned = false
+                while Q.helper == h do
+                    local ok, err = pcall(function()
+                        local mods, pens = farmExtras.QF.pens()
+                        if not mods or #pens == 0 then error("your gardens weren't found") end
+                        local tiles = farmExtras.QF.tiles(mods, pens)
+                        local mine, empty = {}, {}
+                        for _, tl in ipairs(tiles) do
+                            if tl.name and tl.name:lower() == want then table.insert(mine, tl)
+                            elseif not tl.name then table.insert(empty, tl) end
+                        end
+                        -- 1) harvest the ones that are grown
+                        local cut = {}
+                        if not planting then
+                            for _, tl in ipairs(mine) do
+                                if Q.helper ~= h then return end
+                                if tl.ready and farmExtras.QF.harvest(tl) then table.insert(cut, tl) end
+                            end
+                        end
+                        -- 2) replant that seed on the same tiles, and on empty tiles if we have too few
+                        local need = math.max(1, math.min(t.left or 1, 8))
+                        local plant = {}
+                        for _, tl in ipairs(cut) do table.insert(plant, tl) end
+                        local growing = #mine - #cut
+                        for _, tl in ipairs(empty) do
+                            if planting then
+                                if #plant >= need then break end
+                            elseif growing + #plant >= need then break end
+                            table.insert(plant, tl)
+                        end
+                        if #plant > 0 and Q.helper == h then
+                            AIOHUB.wait(0.5)
+                            local n, why = farmExtras.QF.plant(mods, extra, plant)
+                            if why then
+                                if not warned then log("Quest", "Can't plant " .. extra .. ": " .. why, "warn") warned = true end
+                            else
+                                log("Quest", string.format("%s: harvested %d, planted %d", extra, #cut, n))
+                            end
+                        elseif #mine == 0 and #empty == 0 and not warned then
+                            log("Quest", "No empty tile for " .. extra .. " (gardens full), harvest or clear one tile", "warn")
+                            warned = true
+                        end
+                    end)
+                    if not ok then log("Quest", "Crop helper: " .. tostring(err), "err") end
+                    AIOHUB.wait(3)
+                end
+            end)
             return true
         else
             return false
