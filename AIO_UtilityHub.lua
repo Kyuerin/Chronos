@@ -4075,8 +4075,17 @@ function farmExtras.QF.harvest(tile)
 end
 -- plant one seed on each of these tiles (remote, from right next to each tile)
 function farmExtras.QF.plant(mods, crop, tiles)
-    local seed = equipSeed({crop:lower()})
-    if not seed then return 0, "no " .. crop .. " seeds in your bag" end
+    -- exactly "<Crop> Seed" (so Pumpkin never picks Midnight Pumpkin Seed)
+    local want = crop:lower() .. " seed"
+    local seed
+    local _, hum0, char0 = getMyRoot()
+    for _, c in ipairs({char0, player:FindFirstChildOfClass("Backpack")}) do
+        for _, tl in ipairs(c and c:GetChildren() or {}) do
+            if not seed and tl:IsA("Tool") and tl.Name:lower() == want then seed = tl end
+        end
+    end
+    if not seed then return 0, "no " .. crop .. " Seed in your bag" end
+    if seed.Parent ~= char0 and hum0 then hum0:EquipTool(seed) AIOHUB.wait(0.3) end
     local sent = 0
     for _, t in ipairs(tiles) do
         farmExtras.STP.tp(t.pos)
@@ -6763,16 +6772,57 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil
     end
-    function Q.doChop(q, t, kind, cave)
+    -- rocks: Workspace.World.Ores models (attrs RockType, HP, Hits, Place); cave ones sit at y > 300
+    function Q.rocks(kind)
+        local list = {}
+        local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
+        for _, m in ipairs(ores and ores:GetChildren() or {}) do
+            local rt = tostring(m:GetAttribute("RockType") or m:GetAttribute("Ore") or m.Name):lower()
+            if m:IsA("Model") and rt == kind and (tonumber(m:GetAttribute("HP")) or 1) > 0 then
+                local ok, cf, size = pcall(m.GetBoundingBox, m)
+                if ok then table.insert(list, {model = m, cf = cf, size = size}) end
+            end
+        end
+        return list
+    end
+    function Q.rockKind(item)
+        local low = item:lower()
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
+        for _, m in ipairs(ores and ores:GetChildren() or {}) do
+            local rt = tostring(m:GetAttribute("RockType") or m:GetAttribute("Ore") or ""):lower()
+            for _, n in ipairs(tries) do
+                if rt ~= "" and rt == n then return n, m:GetPivot().Position.Y > 300 end
+            end
+        end
+        return nil
+    end
+    function Q.pickaxe()
+        local _, hum, char = X.getMyRoot()
+        local bp = player:FindFirstChildOfClass("Backpack")
+        for _, c in ipairs({char, bp}) do
+            for _, tl in ipairs(c and c:GetChildren() or {}) do
+                if tl:IsA("Tool") and tl.Name:lower():find("pickaxe", 1, true) then
+                    if tl.Parent ~= char and hum then hum:EquipTool(tl) AIOHUB.wait(0.3) end
+                    return tl
+                end
+            end
+        end
+        return nil
+    end
+    function Q.doChop(q, t, kind, cave, rock)
         if cave then
             if not Q.inCave() and not Q.goCave(false) then return false end
             AIOHUB.wait(1)
         elseif Q.inCave() then Q.leaveCave() end
-        local axe = Q.axe()
-        if not axe then log("Quest", "Chop: no axe in your bag", "warn") return false end
-        local trees = Q.trees(kind)
-        if #trees == 0 then log("Quest", "Chop: no trees found", "warn") return false end
-        Q.info.Text = "Chopping for " .. q.title .. ": " .. t.what
+        local getTool = rock and Q.pickaxe or Q.axe
+        local getList = function() return rock and Q.rocks(kind) or Q.trees(kind) end
+        local giveUp = rock and 25 or 8 -- rocks take many hits (Geode HP 24)
+        local axe = getTool()
+        if not axe then log("Quest", (rock and "Break: no pickaxe" or "Chop: no axe") .. " in your bag", "warn") return false end
+        local trees = getList()
+        if #trees == 0 then log("Quest", (rock and "Break: no " .. tostring(kind) .. " rocks found" or "Chop: no trees found"), "warn") return false end
+        Q.info.Text = (rock and "Breaking" or "Chopping") .. " for " .. q.title .. ": " .. t.what
         local bad, t0, hits = {}, os.clock(), 0
         Q.chopMoved = false
         while (Q.on or Q.manual) and os.clock() - t0 < 600 do
@@ -6782,7 +6832,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             -- nearest tree we haven't given up on
             local r = X.getMyRoot()
             local best, bd
-            for _, tr in ipairs(Q.trees(kind)) do
+            for _, tr in ipairs(getList()) do
                 if tr.model.Parent and not bad[tr.model] then
                     local d = r and (tr.cf.Position - r.Position).Magnitude or 0
                     if not bd or d < bd then best, bd = tr, d end
@@ -6793,8 +6843,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 AIOHUB.wait(0.3)
                 local before, tt = st.count, os.clock()
                 -- swing until the counter moves; give up on this tree after 12s without progress
-                while (Q.on or Q.manual) and os.clock() - tt < 8 do
-                    axe = Q.axe() or axe
+                while (Q.on or Q.manual) and os.clock() - tt < giveUp do
+                    if not best.model.Parent or (tonumber(best.model:GetAttribute("HP")) or 1) <= 0 then break end
+                    axe = getTool() or axe
                     SH.swing(axe, best.cf.Position - Vector3.new(0, best.size.Y / 2 - 3, 0))
                     hits = hits + 1
                     AIOHUB.wait(0.2)
@@ -6815,6 +6866,40 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return Q.chopMoved or not st or st.done
     end
 
+    -- ---------- REPAIR: the Anvil (prompt "Repair") ----------
+    function Q.doRepair(q, t)
+        if Q.inCave() then Q.leaveCave() end
+        local pr
+        for _, d in ipairs((workspace:FindFirstChild("World") or workspace):GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.ActionText:lower():find("repair", 1, true) then pr = d break end
+        end
+        if not pr then log("Quest", "Repair: Anvil prompt not found", "warn") return false end
+        Q.goTo(pr)
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        FC.fire(pr)
+        AIOHUB.wait(1.5)
+        -- note what window opened so the next update can drive it
+        pcall(function()
+            local pg = player:FindFirstChildOfClass("PlayerGui")
+            local main = pg and pg:FindFirstChild("MainGui")
+            for _, g in ipairs(main and main:GetChildren() or {}) do
+                local gn = g.Name:lower()
+                if g:IsA("GuiObject") and g.Visible and (gn:find("repair") or gn:find("anvil") or gn:find("smith")) then
+                    local names = {}
+                    for _, d in ipairs(g:GetDescendants()) do
+                        if d:IsA("GuiButton") and d.Visible then table.insert(names, FC.TR.path(d) .. " \"" .. FC.TR.textOf(d):sub(1, 20) .. "\"") end
+                        if #names > 25 then break end
+                    end
+                    log("Quest", "Repair window: " .. g.Name .. " buttons: " .. table.concat(names, ", "))
+                end
+            end
+        end)
+        local st = Q.taskState(q, t)
+        local done = not st or st.done
+        if not done then log("Quest", "Repair: opened the Anvil, but can't drive its window yet (see trace)", "warn") end
+        return done
+    end
     -- ---------- SELL: Eino at the Sell Shop ----------
     function Q.doSell(q, t)
         Q.info.Text = "Selling for " .. q.title .. ": " .. t.what
@@ -7060,6 +7145,21 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         elseif verb == "open" and (w:find("present", 1, true) or w:find("gift", 1, true)) then
                             how = "gift"
                             ok = Q.doOpenGift(q, t)
+                        elseif verb == "break" or verb == "mine" then
+                            how = "chop"
+                            local item = t.what:match("^%s*%a+%s+%d+%s+(.-)%s*$") or rest or ""
+                            local rk, rcave = Q.rockKind(item)
+                            if rk then ok = Q.doChop(q, t, rk, rcave, true)
+                            else how = nil log("Quest", "Couldn't find rocks called '" .. item .. "'", "warn") end
+                        elseif verb == "visit" then
+                            how = "visit"
+                            local place = (rest or ""):gsub("^the%s+", "")
+                            if place:lower():find("cave", 1, true) then ok = Q.inCave() or Q.goCave(false)
+                            else ok = Q.travel(place:gsub("^%l", string.upper)) end
+                            AIOHUB.wait(2)
+                        elseif verb == "repair" then
+                            how = "repair"
+                            ok = Q.doRepair(q, t)
                         elseif verb == "chop" then
                             how = "chop"
                             ok = Q.doChop(q, t)
