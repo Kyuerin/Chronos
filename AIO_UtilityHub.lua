@@ -1216,6 +1216,7 @@ local function boostJump(hum)
     end
 end
 function restoreJump(hum)
+    pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Swimming, true) end)
     if not savedJump then return end
     if savedJump.hum == hum then
         hum.JumpPower = savedJump.power
@@ -1568,6 +1569,13 @@ function startZoneMover()
                         targetSince = os.clock()
                         now = os.clock()
                     end
+                end
+                -- Never swim (shallow rocks near the surface): stay on our feet / sink to the rock
+                if myHum:GetStateEnabled(Enum.HumanoidStateType.Swimming) then
+                    myHum:SetStateEnabled(Enum.HumanoidStateType.Swimming, false)
+                end
+                if myHum:GetState() == Enum.HumanoidStateType.Swimming then
+                    myHum:ChangeState(Enum.HumanoidStateType.Running)
                 end
                 -- Out of zone: bring us back to the center
                 if not freeMode and not isPosInBounds(myRoot.Position) then
