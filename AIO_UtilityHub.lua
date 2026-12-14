@@ -6790,6 +6790,20 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             elseif growing + #plant >= need then break end
                             table.insert(plant, tl)
                         end
+                        -- 3) no room: harvest just enough grown crops of other kinds to free tiles
+                        local short = planting and (need - #plant) or (need - growing - #plant)
+                        if short > 0 and #mine == 0 and farmExtras.SAME.hasSeed(extra) then
+                            local freed = 0
+                            for _, tl in ipairs(tiles) do
+                                if freed >= short or Q.helper ~= h then break end
+                                if tl.name and tl.name:lower() ~= want and tl.ready and tl.kind ~= "Sprinkler"
+                                    and farmExtras.QF.harvest(tl) then
+                                    table.insert(plant, tl)
+                                    freed = freed + 1
+                                end
+                            end
+                            if freed > 0 then log("Quest", string.format("Gardens full: harvested %d other crop(s) to make room for %s", freed, extra)) end
+                        end
                         if #plant > 0 and Q.helper == h then
                             AIOHUB.wait(0.5)
                             local n, why = farmExtras.QF.plant(mods, extra, plant)
@@ -6799,7 +6813,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                                 log("Quest", string.format("%s: harvested %d, planted %d", extra, #cut, n))
                             end
                         elseif #mine == 0 and #empty == 0 and not warned then
-                            log("Quest", "No empty tile for " .. extra .. " (gardens full), harvest or clear one tile", "warn")
+                            log("Quest", "No empty tile for " .. extra .. " (gardens full, nothing grown yet), waiting", "warn")
                             warned = true
                         end
                     end)
