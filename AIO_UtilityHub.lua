@@ -6150,8 +6150,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return nil
     end
 
-    -- the mark over an NPC's head: "offer" (new quest), "active" (grey ?, already have it),
-    -- "done" (ready to hand in), "none" (no mark), or nil if the overhead isn't loaded
+    -- the mark over an NPC's head (QuestMark child that is visible): "offer" (! new quest), "active"
+    -- (grey ?, already on it), "done" (their quest line is finished), "none", or nil if not loaded
     function Q.mark(name)
         local pr = Q.talkPrompt(name)
         local npcs = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("NPCs")
@@ -6166,7 +6166,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, c in ipairs(qm:GetChildren()) do
             if c:IsA("GuiObject") and c.Visible then
                 local n = c.Name:lower()
-                if n == "ready" then n = "done" end
+                -- "done" = their quest line is finished (nothing to hand in); "ready" = hand in
                 return n
             end
         end
@@ -6811,7 +6811,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, name in ipairs(Q.words(Q.npcBox)) do
             if not (Q.on or Q.manual) then break end
             local pretty = name:gsub("^%l", string.upper)
-            if Q.mark(pretty) == "done" and (Q.tried["in:" .. name] or 0) < os.clock() then
+            if Q.mark(pretty) == "ready" and (Q.tried["in:" .. name] or 0) < os.clock() then
                 Q.info.Text = "Handing in to " .. pretty .. "..."
                 Q.talk(pretty, {})
                 Q.tried["in:" .. name] = os.clock() + 60
@@ -6843,7 +6843,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local pretty = name:gsub("^%l", string.upper)
             -- the mark over their head: grey ? = already on their quest, ! = new one
             local mark = Q.mark(pretty)
-            local wantSide = not hasSide[name] and mark ~= "active"
+            local wantSide = not hasSide[name] and mark ~= "active" and mark ~= "done"
                 and (mark == "offer" or (Q.tried["s:" .. name] or 0) < os.clock())
             local wantFriend = Q.friendOn and not hasFriend[name] and (Q.tried["f:" .. name] or 0) < os.clock()
             if wantSide or wantFriend then
@@ -6852,7 +6852,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 got = got or {}
                 -- nothing offered of a kind: leave that kind alone for 5 minutes
                 if wantSide then Q.tried["s:" .. name] = os.clock() + (got.side and 30 or 300) end
-                if wantFriend then Q.tried["f:" .. name] = os.clock() + (got.friend and 30 or 300) end
+                if wantFriend then Q.tried["f:" .. name] = os.clock() + (got.friend and 30 or 900) end
                 did = did + 1
             end
         end
