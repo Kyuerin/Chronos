@@ -6988,7 +6988,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
         for _, m in ipairs(ores and ores:GetChildren() or {}) do
             local rt = tostring(m:GetAttribute("RockType") or m:GetAttribute("Ore") or m.Name):lower()
-            if m:IsA("Model") and rt == kind and (tonumber(m:GetAttribute("HP")) or 1) > 0 then
+            local place = tostring(m:GetAttribute("Place") or ""):lower()
+            -- kind "place:moss cave" = any rock in that part of the cave; nil = any rock
+            local match = not kind or rt == kind or (kind:sub(1, 6) == "place:" and place == kind:sub(7))
+            if m:IsA("Model") and match and (tonumber(m:GetAttribute("HP")) or 1) > 0 then
                 local ok, cf, size = pcall(m.GetBoundingBox, m)
                 if ok then table.insert(list, {model = m, cf = cf, size = size}) end
             end
@@ -7006,6 +7009,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             for _, n in ipairs(tries) do
                 if rt ~= "" and rt == n then return n, m:GetPivot().Position.Y > 300 end
             end
+        end
+        -- "Break 8 Moss Cave rocks": any rock whose Place is that zone (Mossy Boulders, Basalt...)
+        for _, m in ipairs(ores and ores:GetChildren() or {}) do
+            local place = tostring(m:GetAttribute("Place") or ""):lower()
+            if place ~= "" and (place == low or place == raw) then return "place:" .. place, m:GetPivot().Position.Y > 300 end
         end
         return nil
     end
