@@ -19,6 +19,7 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 
 ## Trace (what went wrong)
 - Hub's Quests page "Trace: ON" (default on) writes `TempusAeternum/Trace/trace_<session>.txt` (keeps last 10, rolls at 2 MB). Lines: LOG (hub log), PROMPT, CLICK (+GUI under mouse), KEY, EQUIP, SAY/CHOICES (dialogue), POPUP (game notifications), STATE/QUESTS (snapshot when changed, every 30s anyway). Read the newest trace first when the user reports a problem.
+- World scan (same toggle): `TempusAeternum/Scan/new_<session>.txt` = only things never seen before (PROMPT, MODEL, WORLDTEXT, TAG, PLAYERATTR/LIGHTATTR/WORLDATTR, DATA, REMOTEEVENT/MODULESCRIPT, GUI, TOOL); `Scan/known.txt` = everything seen. Runs 15s after load, on cave enter/leave, every 5 min. Read it before asking the user for snapshots.
 
 ## Game facts
 - Remotes: `Modules.Utility.RemoteManager.Fire("GardenPlant", seed, {{pen,cell}})`, `Fire("ProduceAction","Collect",pen,dropId)`.
@@ -29,6 +30,7 @@ Roblox Lua (Luau) hub script `AIO_UtilityHub.lua` + companion `PartInspector.lua
 - Quest Board: `MainGui.QuestBoardGui.Page` → `Board.Notes.NoteN.{Hit (button), Paper.Poster/Title/Reward/Chip.Label (Easy/Normal/Hard)}`, `Footer.TakeSlot.Take`, `Header.Close`. One request at a time; turn in to the poster ("Here you go!" / "All done!"). How the board opens (world prompt?) unconfirmed.
 - Map travel: `player:SetAttribute("OpenPanel","Map")` opens `MainGui.MapGui.Page`; click `Panel.Pins.<Place>.Button` (Farm, Sell, Seeds, Eggs, Fishing, Smithy, Cave, QuestBoard, Cooking, Enchanting; in cave CaveExit/Elevator/Cauldron; Deepslate LiftDown/DeepExit). `player:GetAttribute("Travelling")` while gliding; `Lighting:GetAttribute("InCave")`.
 - Monsters: CollectionService tag "Monster", attrs Monster (name), Health, MaxHealth, Dead. Land: Boar, Giant Boar, Wild Fowl. Deepslate (Layer2): Deep Lurker, Deepslate Skeleton, Great Slate Mole, Lichen Bat, Slate Crawler, Slate Monarch, Slatling. Others in cave layer 1. Juan's quests (Cave1–15) are Defeat tasks.
+- Trees: Models named "...Tree" (Union inside), chopped by swinging an axe at them (Meteorite Axe -> "+1 Thunderstruck Log"). Chop tasks: `Q.doChop`.
 - Quest task types (QuestConfig.Types): Defeat, Catch, Cook, Harvest, Plant, Mine, Break, Chop, Sell, Have/Bring, Hatch, Feed, Collect, Craft, Repair...
 - NPC quest mark: `NPCs.<Model>.HumanoidRootPart.Overhead` (or `OverheadLink.Value`) `.QuestMark` → the visible child is the state: `Offer` (!), `Active` (grey ?, quest in progress), `Done` (hand in).
 - Dialogue choice element: `AnswerN` Frame → `Button` (TextButton) + `Text` (label `#N ["..."]`); quest choices have a `Quest` icon, bond ones a `Bond` frame.

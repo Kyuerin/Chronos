@@ -6684,6 +6684,108 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return kills > 0
     end
 
+    -- ---------- CHOP: axe + trees ----------
+    -- trees are Models named "...Tree" (e.g. Workspace...Tree, a Union inside)
+    function Q.trees()
+        if Q.treeList and os.clock() - Q.treeTime < 30 then return Q.treeList end
+        local list = {}
+        local world = workspace:FindFirstChild("World") or workspace
+        for _, d in ipairs(world:GetDescendants()) do
+            if d:IsA("Model") and d.Name:lower():match("tree$") and not d:FindFirstAncestorWhichIsA("Model") then
+                local ok, cf, size = pcall(d.GetBoundingBox, d)
+                if ok and size.Y > 6 then table.insert(list, {model = d, cf = cf, size = size}) end
+            end
+        end
+        Q.treeList, Q.treeTime = list, os.clock()
+        return list
+    end
+    function Q.axe()
+        local _, hum, char = X.getMyRoot()
+        local bp = player:FindFirstChildOfClass("Backpack")
+        for _, c in ipairs({char, bp}) do
+            for _, t in ipairs(c and c:GetChildren() or {}) do
+                local n = t.Name:lower()
+                if t:IsA("Tool") and n:find("axe", 1, true) and not n:find("pickaxe", 1, true) then
+                    if t.Parent ~= char and hum then hum:EquipTool(t) AIOHUB.wait(0.3) end
+                    return t
+                end
+            end
+        end
+        return nil
+    end
+    -- stand at the trunk of a tree, facing it
+    function Q.standAtTree(tr)
+        local r = X.getMyRoot()
+        if not r then return false end
+        local base = tr.cf.Position - Vector3.new(0, tr.size.Y / 2, 0)
+        local flat = Vector3.new(r.Position.X - base.X, 0, r.Position.Z - base.Z)
+        local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
+        local spot = base + dir * 4 + Vector3.new(0, 3, 0)
+        -- find the ground under the spot
+        local rp = RaycastParams.new()
+        rp.FilterDescendantsInstances = {player.Character, tr.model}
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        local hit = workspace:Raycast(spot + Vector3.new(0, 20, 0), Vector3.new(0, -60, 0), rp)
+        if hit then spot = hit.Position + Vector3.new(0, 3, 0) end
+        r.AssemblyLinearVelocity = Vector3.zero
+        r.CFrame = CFrame.lookAt(spot, Vector3.new(base.X, spot.Y, base.Z))
+        return true
+    end
+    function Q.taskState(q, t)
+        for _, q2 in ipairs(Q.read()) do
+            if q2.title == q.title then
+                for _, t2 in ipairs(q2.tasks) do if t2.what == t.what then return t2 end end
+            end
+        end
+        return nil
+    end
+    function Q.doChop(q, t)
+        if Q.inCave() then Q.leaveCave() end
+        local axe = Q.axe()
+        if not axe then log("Quest", "Chop: no axe in your bag", "warn") return false end
+        local trees = Q.trees()
+        if #trees == 0 then log("Quest", "Chop: no trees found", "warn") return false end
+        Q.info.Text = "Chopping for " .. q.title .. ": " .. t.what
+        local bad, t0, hits = {}, os.clock(), 0
+        while (Q.on or Q.manual) and os.clock() - t0 < 600 do
+            if Scheduler.priority and Scheduler.priority ~= "Quests" then break end
+            local st = Q.taskState(q, t)
+            if not st or st.done then break end
+            -- nearest tree we haven't given up on
+            local r = X.getMyRoot()
+            local best, bd
+            for _, tr in ipairs(Q.trees()) do
+                if tr.model.Parent and not bad[tr.model] then
+                    local d = r and (tr.cf.Position - r.Position).Magnitude or 0
+                    if not bd or d < bd then best, bd = tr, d end
+                end
+            end
+            if not best then bad = {} AIOHUB.wait(5) else
+                Q.standAtTree(best)
+                AIOHUB.wait(0.3)
+                local before, tt = st.count, os.clock()
+                -- swing until the counter moves; give up on this tree after 12s without progress
+                while (Q.on or Q.manual) and os.clock() - tt < 12 do
+                    axe = Q.axe() or axe
+                    SH.swing(axe, best.cf.Position - Vector3.new(0, best.size.Y / 2 - 3, 0))
+                    hits = hits + 1
+                    AIOHUB.wait(0.25)
+                    if hits % 8 == 0 then
+                        local s2 = Q.taskState(q, t)
+                        if not s2 or s2.done then break end
+                        if s2.count ~= before then before, tt = s2.count, os.clock() end
+                    end
+                end
+                if os.clock() - tt >= 12 then bad[best.model] = true end
+            end
+        end
+        local _, hum = X.getMyRoot()
+        if hum then hum:UnequipTools() end
+        local st = Q.taskState(q, t)
+        log("Quest", t.what .. ": " .. (st and st.count or "done"), "ok")
+        return true
+    end
+
     -- ---------- HELPERS (fishing / cooking / farm run until the task's counter is full) ----------
     function Q.meta(name)
         local ok, m = pcall(function()
@@ -6872,6 +6974,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         if verb == "defeat" then
                             how = "fight"
                             ok = Q.doDefeat(q, t)
+                        elseif verb == "chop" then
+                            how = "chop"
+                            ok = Q.doChop(q, t)
                         elseif verb == "catch" then
                             how = "fish"
                             ok = Q.startHelper("fish", q, t)
@@ -7280,6 +7385,128 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     TR.flush()
                 end
             end
+        end
+    end)
+    -- WORLD SCAN: lists what's in the game (prompts, tags, models, attributes, remotes, panels)
+    -- and saves only what wasn't saved before -> TempusAeternum/Scan/new_<session>.txt
+    -- (everything ever seen is kept in Scan/known.txt so the next scan skips it)
+    TR.scanDir = "TempusAeternum/Scan"
+    function TR.loadKnown()
+        if TR.known then return end
+        TR.known = {}
+        pcall(function()
+            if type(isfile) == "function" and not isfile(TR.scanDir .. "/known.txt") then return end
+            for line in readfile(TR.scanDir .. "/known.txt"):gmatch("[^\n]+") do TR.known[line] = true end
+        end)
+    end
+    function TR.scan(why)
+        if type(writefile) ~= "function" then return 0 end
+        pcall(function() makefolder("TempusAeternum") makefolder(TR.scanDir) end)
+        TR.loadKnown()
+        local found, order = {}, {}
+        local function add(key, detail)
+            if TR.known[key] or found[key] then return end
+            found[key] = detail or ""
+            table.insert(order, key)
+        end
+        local function short(n) return (tostring(n):gsub("%d+", "#")) end
+        local function attrs(o)
+            local list = {}
+            for k, v in pairs(o:GetAttributes()) do
+                local sv = tostring(v)
+                table.insert(list, k .. "=" .. (#sv > 30 and sv:sub(1, 30) .. ".." or sv))
+            end
+            table.sort(list)
+            return table.concat(list, " ")
+        end
+        local function where(o)
+            local ok, p = pcall(function() return o:IsA("Model") and o:GetPivot().Position or o.Position end)
+            return ok and string.format("@%d,%d,%d", math.floor(p.X), math.floor(p.Y), math.floor(p.Z)) or ""
+        end
+        local world = workspace:FindFirstChild("World") or workspace
+        local myChar = player.Character
+        for i, d in ipairs(world:GetDescendants()) do
+            if i % 4000 == 0 then game:GetService("RunService").Heartbeat:Wait() end
+            if myChar and d:IsDescendantOf(myChar) then
+            elseif d:IsA("ProximityPrompt") then
+                add("PROMPT " .. short(d.ObjectText) .. " | " .. d.ActionText, TR.path(d.Parent) .. " " .. where(d.Parent:IsA("Attachment") and d.Parent.Parent or d.Parent) .. " hold=" .. d.HoldDuration)
+            elseif d:IsA("Model") and not game:GetService("Players"):GetPlayerFromCharacter(d) then
+                local parent = d.Parent and short(TR.path(d.Parent)) or "?"
+                -- only top models (skip parts of a bigger model) unless they carry attributes
+                local a = attrs(d)
+                if not d.Parent:IsA("Model") or a ~= "" then
+                    add("MODEL " .. parent .. " > " .. short(d.Name), where(d) .. (a ~= "" and ("  " .. a) or ""))
+                end
+            elseif (d:IsA("BillboardGui") or d:IsA("SurfaceGui")) then
+                for _, l in ipairs(d:GetDescendants()) do
+                    if l:IsA("TextLabel") and l.Text ~= "" then
+                        add("WORLDTEXT " .. short(TR.path(d.Parent)) .. " | " .. short(l.Text:gsub("<[^>]->", ""):sub(1, 40)), where(d.Parent))
+                        break
+                    end
+                end
+            end
+        end
+        local CS = game:GetService("CollectionService")
+        for _, tag in ipairs(CS:GetAllTags()) do
+            local list = CS:GetTagged(tag)
+            if #list > 0 then
+                local names = {}
+                for i = 1, math.min(5, #list) do table.insert(names, list[i].Name) end
+                add("TAG " .. tag, #list .. " e.g. " .. table.concat(names, ", ") .. "  " .. attrs(list[1]))
+            end
+        end
+        for k, v in pairs(player:GetAttributes()) do add("PLAYERATTR " .. k, typeof(v) .. " = " .. tostring(v)) end
+        for k, v in pairs(game:GetService("Lighting"):GetAttributes()) do add("LIGHTATTR " .. k, typeof(v) .. " = " .. tostring(v)) end
+        for k, v in pairs(workspace:GetAttributes()) do add("WORLDATTR " .. k, typeof(v) .. " = " .. tostring(v)) end
+        local data = player:FindFirstChild("Data")
+        for _, c in ipairs(data and data:GetChildren() or {}) do
+            local ok, v = pcall(function() return c.Value end)
+            local sv = ok and tostring(v) or ""
+            add("DATA " .. c.Name, c.ClassName .. " " .. (#sv > 60 and sv:sub(1, 60) .. ".." or sv))
+        end
+        for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+            if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") or d:IsA("ModuleScript") then
+                add(d.ClassName:upper() .. " " .. TR.path(d))
+            end
+        end
+        local pg = player:FindFirstChildOfClass("PlayerGui")
+        for _, g in ipairs(pg and pg:GetChildren() or {}) do
+            add("GUI " .. g.Name)
+            for _, c in ipairs(g:GetChildren()) do add("GUI " .. g.Name .. "." .. c.Name) end
+        end
+        for _, t in ipairs(player:FindFirstChildOfClass("Backpack") and player:FindFirstChildOfClass("Backpack"):GetChildren() or {}) do
+            add("TOOL " .. t.Name, attrs(t))
+        end
+        if #order == 0 then return 0 end
+        table.sort(order)
+        local out = {"-- scan " .. os.date("%Y-%m-%d %H:%M:%S") .. " (" .. tostring(why) .. ") cave=" .. tostring(Q.inCave and Q.inCave()) .. ", " .. #order .. " new"}
+        for _, k in ipairs(order) do
+            table.insert(out, k .. (found[k] ~= "" and ("    " .. found[k]) or ""))
+            TR.known[k] = true
+        end
+        local file = TR.scanDir .. "/new_" .. (TR.session or os.date("%Y%m%d_%H%M%S")) .. ".txt"
+        TR.scanText = (TR.scanText or "") .. table.concat(out, "\n") .. "\n\n"
+        pcall(writefile, file, TR.scanText)
+        local all = {}
+        for k in pairs(TR.known) do table.insert(all, k) end
+        table.sort(all)
+        pcall(writefile, TR.scanDir .. "/known.txt", table.concat(all, "\n"))
+        TR.add("SCAN", #order .. " new thing(s) saved to " .. file)
+        return #order
+    end
+    -- scan 15s after load, whenever you enter/leave the cave, and every 5 minutes
+    AIOHUB.spawn(function()
+        AIOHUB.wait(15)
+        local lastCave, last = nil, 0
+        while true do
+            local cave = Q.inCave and Q.inCave()
+            if TR.on and (cave ~= lastCave or os.clock() - last > 300) then
+                lastCave, last = cave, os.clock()
+                if cave ~= nil then AIOHUB.wait(4) end -- let the area load
+                local ok, err = pcall(TR.scan, cave and "cave" or "overworld")
+                if not ok then TR.add("SCAN", "failed: " .. tostring(err)) end
+            end
+            AIOHUB.wait(5)
         end
     end)
     function TR.refresh()
