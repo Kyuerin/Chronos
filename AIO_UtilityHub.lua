@@ -7534,9 +7534,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         for _, q in ipairs(quests) do
             if not q.complete then
                 for _, t in ipairs(q.tasks) do
-                    -- every unfinished task counts (even one waiting on monster respawns): finish
-                    -- what you have before taking new quests. Only tasks the hub can't do are left out.
-                    if not t.done and not Q.cant["t:" .. q.title .. ":" .. t.what] then n = n + 1 end
+                    -- only tasks it can work on right now hold up new quests; ones waiting on
+                    -- something (monster respawns, animal drops) or that it can't do don't, so it
+                    -- takes side/bond/board quests meanwhile and comes back to them
+                    local key = "t:" .. q.title .. ":" .. t.what
+                    if not t.done and not Q.cant[key] and (Q.tried[key] or 0) < os.clock() then n = n + 1 end
                 end
             end
         end
