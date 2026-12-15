@@ -7020,6 +7020,33 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         stick:Disconnect()
         return not Q.alive(m)
     end
+    -- cave monsters near us (or near the rock we're about to mine): kill them first
+    function Q.clearMonsters(at, radius)
+        if not Q.inCave() then return 0 end
+        radius = radius or 45
+        local killed = 0
+        for _ = 1, 8 do
+            if not (Q.on or Q.manual) then break end
+            local r = X.getMyRoot()
+            local best, bd
+            for _, m in ipairs(game:GetService("CollectionService"):GetTagged("Monster")) do
+                if m:IsA("Model") and Q.alive(m) and not Q.LAND[Q.monsterName(m):lower()] then
+                    local ok, cf = pcall(m.GetPivot, m)
+                    if ok then
+                        local d = r and (cf.Position - r.Position).Magnitude or math.huge
+                        local d2 = at and (cf.Position - at).Magnitude or math.huge
+                        local dd = math.min(d, d2)
+                        if dd < radius and (not bd or dd < bd) then best, bd = m, dd end
+                    end
+                end
+            end
+            if not best then break end
+            Q.info.Text = "Clearing " .. Q.monsterName(best) .. " before mining..."
+            if Q.fightOne(best) then killed = killed + 1 else break end
+        end
+        if killed > 0 then log("Quest", "Killed " .. killed .. " monster(s) near the rocks", "ok") end
+        return killed
+    end
     -- Defeat task: go where the monster lives, fight until the quest counter is full
     function Q.doDefeat(q, t)
         local name = t.what:match("^%s*[Dd]efeat%s+%d+%s+(.-)%s*$") or t.what:match("^%s*[Dd]efeat%s+(.-)%s*$") or ""
@@ -7279,6 +7306,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 end
             end
             if not best then bad = {} AIOHUB.wait(5) else
+                if rock then Q.clearMonsters(best.cf.Position) end
                 Q.standAtTree(best)
                 AIOHUB.wait(0.3)
                 local before, tt = st.count, os.clock()
@@ -7528,6 +7556,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local wood = mat == "Wood"
         local key = mat:lower():gsub("%s+ore$", "")
         local function swingAt(tr, tool)
+            if not wood then Q.clearMonsters(tr.cf.Position) tool = Q.pickaxe() or tool end
             Q.standAtTree(tr)
             AIOHUB.wait(0.2)
             local tt = os.clock()
