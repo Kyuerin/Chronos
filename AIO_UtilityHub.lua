@@ -6846,6 +6846,26 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if player:GetAttribute("OpenPanel") == "Map" then player:SetAttribute("OpenPanel", nil) end
     end
     function Q.travel(place)
+        -- the game's MapController travels on its own when the player attribute TravelTo is set
+        if not player:GetAttribute("Travelling") then
+            local r0 = X.getMyRoot()
+            local from = r0 and r0.Position
+            player:SetAttribute("TravelTo", place)
+            local t0 = os.clock()
+            local started = false
+            while os.clock() - t0 < 1.5 do
+                local r = X.getMyRoot()
+                if player:GetAttribute("Travelling") or (from and r and (r.Position - from).Magnitude > 40) then started = true break end
+                AIOHUB.wait(0.1)
+            end
+            if started then
+                while os.clock() - t0 < 15 and player:GetAttribute("Travelling") do AIOHUB.wait(0.2) end
+                AIOHUB.wait(1.2) -- let the area stream in
+                log("Quest", "Travelled to " .. place, "ok")
+                return true
+            end
+            if player:GetAttribute("TravelTo") == place then player:SetAttribute("TravelTo", nil) end
+        end
         if not Q.mapPage() then
             player:SetAttribute("OpenPanel", "Map") -- same as the game's Map button
             local t0 = os.clock()
@@ -6889,12 +6909,33 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     Q.LAND = {["boar"] = true, ["giant boar"] = true, ["wild fowl"] = true}
     Q.DEEP = {["deep lurker"] = true, ["deepslate skeleton"] = true, ["great slate mole"] = true, ["lichen bat"] = true,
         ["slate crawler"] = true, ["slate monarch"] = true, ["slatling"] = true}
+    -- in the Deepslate (cave layer 2)? Deepslate rocks / monsters around us
+    function Q.isDeep()
+        if not Q.inCave() then return false end
+        local r = X.getMyRoot()
+        if not r then return false end
+        local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
+        for _, m in ipairs(ores and ores:GetChildren() or {}) do
+            local rt = tostring(m:GetAttribute("RockType") or m.Name):lower()
+            if rt:find("deepslate", 1, true) then
+                local ok, pv = pcall(m.GetPivot, m)
+                if ok and (pv.Position - r.Position).Magnitude < 350 then return true end
+            end
+        end
+        for _, m in ipairs(game:GetService("CollectionService"):GetTagged("Monster")) do
+            if m:IsA("Model") and Q.DEEP[tostring(m:GetAttribute("Monster") or m.Name):lower()] then
+                local ok, pv = pcall(m.GetPivot, m)
+                if ok and (pv.Position - r.Position).Magnitude < 350 then return true end
+            end
+        end
+        return false
+    end
     function Q.goCave(deep)
         if not Q.inCave() then
             if not Q.travel("Cave") then log("Quest", "Couldn't reach the cave via the map", "warn") return false end
             AIOHUB.wait(1)
         end
-        if deep and not Q.deepNow then
+        if deep and not Q.isDeep() then
             -- ride the elevator down: map to the Elevator, then its prompt
             if Q.travel("Elevator") then
                 for _, d in ipairs(workspace:GetDescendants()) do
@@ -7107,18 +7148,73 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return nil
     end
     -- rocks: Workspace.World.Ores models (attrs RockType, HP, Hits, Place); cave ones sit at y > 300
+    -- MiningConfig.Ores entry for "Diamonds" / "Gold Ore" / "gold"
+    function Q.oreInfo(item)
+        local mc = Q.meta("MiningConfig")
+        if not (mc and item) then return nil end
+        local low = item:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        local tries = {low, (low:gsub("ies$", "y")), (low:gsub("es$", "")), (low:gsub("s$", ""))}
+        for _, o in pairs(mc.Ores or {}) do
+            if type(o) == "table" and o.Name then
+                for _, n in ipairs(tries) do
+                    if tostring(o.Name):lower() == n or tostring(o.Item or ""):lower() == n then return o end
+                end
+            end
+        end
+        return nil
+    end
+    -- rock type (lowercase) -> drop weight for that ore; its own "<Ore> Rock" counts most
+    function Q.oreWeights(oreName)
+        Q.owCache = Q.owCache or {}
+        if Q.owCache[oreName] then return Q.owCache[oreName] end
+        local mc = Q.meta("MiningConfig")
+        local w = {}
+        for _, r in pairs(mc and mc.Rocks or {}) do
+            if type(r) == "table" and r.Name and type(r.Weights) == "table" then
+                for k, v in pairs(r.Weights) do
+                    if tostring(k):lower() == oreName then w[tostring(r.Name):lower()] = tonumber(v) or 0 end
+                end
+            end
+        end
+        local oi = Q.oreInfo(oreName)
+        if oi and oi.Rock then w[tostring(oi.Rock):lower()] = 1000 end
+        Q.owCache[oreName] = w
+        return w
+    end
     function Q.rocks(kind)
         local list = {}
+        -- kind "ore:diamond" = rocks that drop it, the best odds only
+        local oreName = kind and kind:sub(1, 4) == "ore:" and kind:sub(5) or nil
+        local ow = oreName and Q.oreWeights(oreName)
         local ores = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("Ores")
         for _, m in ipairs(ores and ores:GetChildren() or {}) do
             local rt = tostring(m:GetAttribute("RockType") or m:GetAttribute("Ore") or m.Name):lower()
             local place = tostring(m:GetAttribute("Place") or ""):lower()
             -- kind "place:moss cave" = any rock in that part of the cave; nil = any rock
             local match = not kind or rt == kind or (kind:sub(1, 6) == "place:" and place == kind:sub(7))
+            local wgt = 0
+            if ow then
+                wgt = ow[rt] or ow[tostring(m.Name):lower()] or 0
+                -- already showing what's inside (mined halfway) and it's something else: skip it
+                local inside = m:GetAttribute("Ore") or m:GetAttribute("Inside") or m:GetAttribute("Revealed")
+                if type(inside) == "string" and inside:lower() ~= oreName and not inside:lower():find(oreName, 1, true) then wgt = 0 end
+                match = wgt > 0
+            end
             if m:IsA("Model") and match and (tonumber(m:GetAttribute("HP")) or 1) > 0 then
                 local ok, cf, size = pcall(m.GetBoundingBox, m)
-                if ok then table.insert(list, {model = m, cf = cf, size = size}) end
+                if ok then table.insert(list, {model = m, cf = cf, size = size, w = wgt}) end
             end
+        end
+        if ow and #list > 0 then
+            -- only the rocks with the best odds among what's around us
+            local r = X.getMyRoot()
+            local best = 0
+            for _, e in ipairs(list) do
+                if not r or (e.cf.Position - r.Position).Magnitude < 600 then best = math.max(best, e.w) end
+            end
+            local keep = {}
+            for _, e in ipairs(list) do if e.w >= best * 0.4 then table.insert(keep, e) end end
+            list = keep
         end
         return list
     end
@@ -7458,9 +7554,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             end
             return have() >= want
         end
+        local oi = Q.oreInfo(mat)
+        local oreKind = oi and ("ore:" .. tostring(oi.Name):lower()) or nil
         local function caveRocks(any)
             local r = X.getMyRoot()
             local out = {}
+            if oreKind and not any then
+                for _, rk in ipairs(Q.rocks(oreKind)) do
+                    if not r or (rk.cf.Position - r.Position).Magnitude < 600 then table.insert(out, rk) end
+                end
+                return out
+            end
             for _, rk in ipairs(Q.rocks()) do
                 local m = rk.model
                 local tag = (m.Name .. " " .. tostring(m:GetAttribute("RockType") or "") .. " " .. tostring(m:GetAttribute("Ore") or "")
@@ -7470,7 +7574,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             end
             return out
         end
-        for _, deep in ipairs({false, true, "any"}) do
+        local order = (oi and (Q.RANK[tostring(oi.Rarity)] or 0) >= 4) and {true, "any"} or {false, true, "any"}
+        for _, deep in ipairs(order) do
             if not (Q.on or Q.manual) or os.clock() - t0 > secs then break end
             if not Q.goCave(deep and true or false) then break end
             AIOHUB.wait(2)
@@ -7610,6 +7715,63 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if hum then hum:UnequipTools() end
         local st = Q.taskState(q, t)
         return not st or st.done
+    end
+
+    -- ---------- "Buy 3 things at Nicole's market": Christmas Market (Snowflakes only), cheapest item ----------
+    function Q.doBuyMarket(q, t)
+        local cfg = Q.meta("SantyShopConfig")
+        local giver = q.giver ~= "" and q.giver or "Nicole"
+        local page = Q.guiFind("MainGui.SantyShopGui.Page")
+        if not page then
+            Q.info.Text = "Opening " .. giver .. "'s market..."
+            Q.talk(giver, {words = {"show me your market", "market"}})
+            page = Q.waitGui("MainGui.SantyShopGui.Page", 6)
+        end
+        if not page then log("Quest", t.what .. ": the market didn't open", "warn") return false end
+        local hubWas = mainFrame.Visible
+        mainFrame.Visible = false -- don't let the hub catch the clicks
+        local bad, bought = {}, 0
+        for _ = 1, math.max(1, t.left or 1) + 4 do
+            if not (Q.on or Q.manual) then break end
+            local st = Q.taskState(q, t)
+            if not st or st.done then break end
+            -- cheapest card still in stock (prices from SantyShopConfig, all in Snowflakes)
+            local list = FC.find(page, "Left.List")
+            local best, bp
+            for _, card in ipairs(list and list:GetChildren() or {}) do
+                local info = cfg and cfg.Items and cfg.Items[card.Name]
+                local price = info and tonumber(info.Price)
+                local txt = ""
+                for _, d in ipairs(card:GetDescendants()) do
+                    if d:IsA("TextLabel") then txt = txt .. " " .. d.Text:lower() end
+                end
+                local soldOut = txt:find("all bought", 1, true) or txt:find("sold out", 1, true) or txt:find("0 left", 1, true)
+                if price and not soldOut and not bad[card.Name] and (not bp or price < bp) then best, bp = card, price end
+            end
+            if not best then log("Quest", t.what .. ": nothing left to buy in the market", "warn") break end
+            local target = FC.find(best, "Card") or best
+            local rel = target.AbsolutePosition.Y - list.AbsolutePosition.Y
+            pcall(function() list.CanvasPosition = Vector2.new(0, math.max(0, list.CanvasPosition.Y + rel - list.AbsoluteSize.Y / 2)) end)
+            AIOHUB.wait(0.2)
+            FC.clickGui(target)
+            AIOHUB.wait(0.4)
+            local buy = FC.find(page, "Side.BuySlot.Buy")
+            if not (buy and FC.vis(buy)) then bad[best.Name] = true else
+                FC.clickGui(buy)
+                bought = bought + 1
+                log("Quest", "Bought " .. best.Name .. " for " .. bp .. " Snowflakes (" .. t.what .. ")", "ok")
+                AIOHUB.wait(1)
+                local s2 = Q.taskState(q, t)
+                if s2 and not s2.done and s2.count == st.count then bad[best.Name] = true end -- didn't count / couldn't afford
+            end
+        end
+        mainFrame.Visible = hubWas
+        local close = FC.find(page, "Header.Close") or Q.guiFind("MainGui.SantyShopGui.Close")
+        if close then FC.clickGui(close) end
+        AIOHUB.wait(0.3)
+        if player:GetAttribute("OpenPanel") then pcall(function() player:SetAttribute("OpenPanel", nil) end) end
+        local st = Q.taskState(q, t)
+        return bought > 0 or not st or st.done
     end
 
     -- ---------- MISSING INGREDIENTS: get it first (fish it / grow it / cook it), then cook ----------
@@ -7976,25 +8138,127 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return made() > before
     end
     -- "Present: Would love one!": hold a Christmas Gift and pick "Here, this is for you!"
-    function Q.givePresents()
-        local given = 0
-        for _, f in ipairs(Q.mealReady("Present")) do
-            if not (Q.on or Q.manual) then break end
-            local gift
-            local _, _, char = X.getMyRoot()
-            for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
-                for _, tl in ipairs(c and c:GetChildren() or {}) do
-                    if tl:IsA("Tool") and tl.Name == "Christmas Gift" then gift = tl end
+    -- friends on the island: {name, key, info = BondConfig.Friends[key]}
+    function Q.friendList()
+        local bc = Q.meta("BondConfig")
+        local out = {}
+        local npcs = workspace:FindFirstChild("World") and workspace.World:FindFirstChild("NPCs")
+        for _, m in ipairs(npcs and npcs:GetChildren() or {}) do
+            local key = m:GetAttribute("Dialogue")
+            if type(key) == "string" and bc and bc.Friends and bc.Friends[key] then
+                for _, d in ipairs(m:GetDescendants()) do
+                    if d:IsA("ProximityPrompt") and d.ActionText:lower():find("talk", 1, true) then
+                        table.insert(out, {name = d.ObjectText, key = key, info = bc.Friends[key]})
+                        break
+                    end
                 end
             end
-            if not gift then log("Quest", "Present ready for " .. f.name .. ", but no Christmas Gift in your bag", "warn") break end
-            Q.info.Text = "Giving a Christmas Gift to " .. f.name .. "..."
-            Q.talk(f.name, {words = {"this is for you"}, keepTool = true, equip = gift})
-            log("Quest", "Gave a Christmas Gift to " .. f.name, "ok")
-            given = given + 1
         end
+        return out
+    end
+    -- "Present: Would love one!": hold something they love (else like) and pick "Here, this is for you!"
+    function Q.likedGift(info)
+        if type(info) ~= "table" then return nil end
+        local bag = {}
+        local _, _, char = X.getMyRoot()
+        for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+            for _, tl in ipairs(c and c:GetChildren() or {}) do
+                if tl:IsA("Tool") and not tl:GetAttribute("Pet") then bag[tl.Name] = bag[tl.Name] or tl end
+            end
+        end
+        for _, list in ipairs({info.Loves or {}, info.Likes or {}}) do
+            for _, n in pairs(list) do
+                -- the plain one first (keep golden ones), then golden
+                local tl = bag[tostring(n)] or bag["Golden " .. tostring(n)]
+                if tl then return tl, list == info.Loves and "loves" or "likes" end
+            end
+        end
+        return nil
+    end
+    function Q.givePresents()
+        local given = 0
+        local byKey = {}
+        for _, f in ipairs(Q.friendList()) do byKey[f.key] = f end
+        Q.giftWarned = Q.giftWarned or {}
+        for _, f in ipairs(Q.mealReady("Present")) do
+            if not (Q.on or Q.manual) then break end
+            local info = byKey[f.key] and byKey[f.key].info
+            local gift, why = Q.likedGift(info)
+            if not gift then
+                if (Q.giftWarned[f.key] or 0) < os.clock() then
+                    Q.giftWarned[f.key] = os.clock() + 1800
+                    local wants = {}
+                    for _, n in pairs((info and info.Loves) or {}) do table.insert(wants, tostring(n)) end
+                    for _, n in pairs((info and info.Likes) or {}) do table.insert(wants, tostring(n)) end
+                    log("Quest", "Present ready for " .. f.name .. ", but nothing they like in your bag (" .. table.concat(wants, ", ") .. ")", "warn")
+                end
+            else
+                Q.info.Text = "Giving " .. gift.Name .. " to " .. f.name .. "..."
+                local picked = Q.talk(f.name, {words = {"this is for you"}, keepTool = true, equip = gift})
+                if picked and picked:lower():find("for you", 1, true) then
+                    log("Quest", "Gave " .. gift.Name .. " to " .. f.name .. " (" .. why .. " it)", "ok")
+                    given = given + 1
+                end
+            end
+        end
+        given = given + (Q.giveXmas() or 0)
         local _, hum = X.getMyRoot()
         if hum then hum:UnequipTools() end
+        return given
+    end
+    -- Christmas Gift / Golden Gift: each friend takes ONE of each per Christmas. Remembered per year in
+    -- TempusAeternum/XmasGifts.json so it never offers twice.
+    Q.XMAS_FILE = "TempusAeternum/XmasGifts.json"
+    function Q.xmasLoad()
+        if Q.xmas then return Q.xmas end
+        Q.xmas = {}
+        pcall(function()
+            if isfile and isfile(Q.XMAS_FILE) then Q.xmas = game:GetService("HttpService"):JSONDecode(readfile(Q.XMAS_FILE)) or {} end
+        end)
+        return Q.xmas
+    end
+    function Q.xmasMark(year, key, gift)
+        local x = Q.xmasLoad()
+        x[year] = x[year] or {}
+        x[year][key .. "|" .. gift] = os.time()
+        pcall(function()
+            if makefolder and not (isfolder and isfolder("TempusAeternum")) then makefolder("TempusAeternum") end
+            writefile(Q.XMAS_FILE, game:GetService("HttpService"):JSONEncode(x))
+        end)
+    end
+    function Q.giveXmas()
+        local d = os.date("*t")
+        if not (d.month == 12 or (d.month == 1 and d.day <= 10)) then return 0 end -- Christmas season only
+        local year = tostring(d.month == 1 and d.year - 1 or d.year)
+        local x = Q.xmasLoad()
+        local done = x[year] or {}
+        local given = 0
+        for _, giftName in ipairs({"Christmas Gift", "Golden Gift"}) do
+            for _, f in ipairs(Q.friendList()) do
+                if not (Q.on or Q.manual) then return given end
+                if not done[f.key .. "|" .. giftName] then
+                    local tool
+                    local _, _, char = X.getMyRoot()
+                    for _, c in ipairs({char, player:FindFirstChildOfClass("Backpack")}) do
+                        for _, tl in ipairs(c and c:GetChildren() or {}) do
+                            if tl:IsA("Tool") and tl.Name == giftName then tool = tl end
+                        end
+                    end
+                    if not tool then break end -- none of this kind left
+                    Q.info.Text = "Giving a " .. giftName .. " to " .. f.name .. "..."
+                    local picked = Q.talk(f.name, {words = {"for you", "merry", "this is for you"}, keepTool = true, equip = tool})
+                    -- given, or they didn't ask (already got one this year): either way, don't offer again
+                    Q.xmasMark(year, f.key, giftName)
+                    done = Q.xmasLoad()[year] or {}
+                    if picked and picked:lower():find("for you", 1, true) then
+                        given = given + 1
+                        log("Quest", "Gave a " .. giftName .. " to " .. f.name .. " (once per Christmas)", "ok")
+                    else
+                        log("Quest", f.name .. " didn't take a " .. giftName .. " (already has one this year?)", "info")
+                    end
+                end
+            end
+        end
         return given
     end
     function Q.giveMeals()
@@ -8383,7 +8647,28 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if li == "ore" or li == "ores" or li == "rock" or li == "rocks" or li:find("^any") or li == "" then
                                 -- "Mine 40 ore": go to the mines and mine everything there
                                 rk, rcave = "any", true
-                            else rk, rcave = Q.rockKind(item) end
+                            else
+                                local oi = Q.oreInfo(item)
+                                if oi and not Q.rockKind(item) then
+                                    -- "Mine 3 Diamonds": rocks that drop it; Epic+ ores -> the deep mine (elevator)
+                                    rk, rcave = "ore:" .. tostring(oi.Name):lower(), true
+                                    local deep = (Q.RANK[tostring(oi.Rarity)] or 0) >= 4
+                                    if not deep then
+                                        Q.goCave(false)
+                                        AIOHUB.wait(1.5)
+                                        local r, near = X.getMyRoot(), 0
+                                        for _, e in ipairs(Q.rocks(rk)) do
+                                            if r and (e.cf.Position - r.Position).Magnitude < 600 then near = near + 1 end
+                                        end
+                                        deep = near == 0
+                                    end
+                                    if deep then
+                                        log("Quest", t.what .. ": " .. tostring(oi.Rarity) .. " ore, going down the elevator", "info")
+                                        Q.goCave(true)
+                                        AIOHUB.wait(2)
+                                    end
+                                else rk, rcave = Q.rockKind(item) end
+                            end
                             if not rk and not Q.inCave() then
                                 -- cave rocks only load inside the cave: go look there
                                 if Q.goCave(false) then AIOHUB.wait(2) rk, rcave = Q.rockKind(item) end
@@ -8407,6 +8692,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if place:lower():find("cave", 1, true) then ok = Q.inCave() or Q.goCave(false)
                             else ok = Q.travel(place:gsub("^%l", string.upper)) end
                             AIOHUB.wait(2)
+                        elseif verb == "buy" and (w:find("market", 1, true) or w:find("nicole", 1, true)) then
+                            how = "buy"
+                            ok = Q.doBuyMarket(q, t)
                         elseif verb == "eat" then
                             how = "eat"
                             ok = Q.doEat(q, t)
@@ -8464,12 +8752,20 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                                 -- no such animal / no room: don't hold up other quests over it
                                 if not placed and why ~= "place" and why ~= "wait" then Q.cant[key] = true end
                             end
+                            if not kind then
+                                local oi = Q.oreInfo(item)
+                                if oi then
+                                    kind, how = "ore", "chop"
+                                    local itemName = tostring(oi.Item or oi.Name)
+                                    ok = Q.mineFor(itemName, "Ore", Q.matCount(itemName, "Ore") + math.max(1, t.left or 1), 600)
+                                end
+                            end
                             if not kind then tk, tcave = Q.treeKind(item) end
                             if tk then
                                 kind, how = "tree", "chop"
                                 ok = Q.doChop(q, t, tk, tcave)
                             end
-                            how = kind or "?"
+                            how = (kind == "ore" and "chop") or kind or "?"
                             if kind == "fish" then ok = Q.startHelper("fish", q, t)
                             elseif kind == "crop" then ok = Q.startHelper("farm", q, t, base)
                             elseif kind == "food" then
