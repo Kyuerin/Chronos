@@ -7613,14 +7613,15 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
 
     -- ---------- MISSING INGREDIENTS: get it first (fish it / grow it / cook it), then cook ----------
-    function Q.missingFor(dish, n)
+    -- plain = quest dish: only plain ingredients count (quests don't take the Golden version)
+    function Q.missingFor(dish, n, plain)
         local cc = Q.meta("CookingConfig")
         local bag = Q.bagCounts()
         for _, r in pairs(cc and cc.Recipes or {}) do
             if type(r) == "table" and type(r.Name) == "string" and r.Name:lower() == dish:lower() and type(r.Needs) == "table" then
                 for _, need in ipairs(r.Needs) do
                     local want = (tonumber(need.Count) or 1) * (n or 1)
-                    local have = math.max(bag[need.Name] or 0, bag["Golden " .. tostring(need.Name)] or 0)
+                    local have = plain and (bag[need.Name] or 0) or math.max(bag[need.Name] or 0, bag["Golden " .. tostring(need.Name)] or 0)
                     if need.Kind == "Ore" or need.Kind == "Material" then have = math.max(have, Q.matCount(need.Name, need.Kind)) end
                     if have < want then return need.Name, want - have, need.Kind end
                 end
@@ -8431,7 +8432,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             dish = (dish or ""):gsub("^%a+%s+of%s+", ""):gsub("^an?%s+", "")
                             local fk, fname = Q.itemKind(dish)
                             if fk == "food" then dish = fname end
-                            local miss, short, nk = Q.missingFor(dish, math.max(1, t.left or 1))
+                            -- quests only take the plain dish: cook it with plain ingredients
+                            FC.noGold = FC.noGold or {}
+                            FC.noGold[dish:lower()] = true
+                            local miss, short, nk = Q.missingFor(dish, math.max(1, t.left or 1), true)
                             if miss then ok = Q.fetchItem(q, t, miss, short, nk)
                             else ok = Q.startHelper("cook", q, t, dish) end
                         elseif verb == "harvest" or verb == "plant" then
@@ -8469,7 +8473,9 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if kind == "fish" then ok = Q.startHelper("fish", q, t)
                             elseif kind == "crop" then ok = Q.startHelper("farm", q, t, base)
                             elseif kind == "food" then
-                                local miss, short, nk = Q.missingFor(base, math.max(1, t.left or 1))
+                                FC.noGold = FC.noGold or {}
+                                FC.noGold[base:lower()] = true
+                                local miss, short, nk = Q.missingFor(base, math.max(1, t.left or 1), true)
                                 if miss then ok = Q.fetchItem(q, t, miss, short, nk)
                                 else ok = Q.startHelper("cook", q, t, base) end
                             end
