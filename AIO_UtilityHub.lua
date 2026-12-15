@@ -8707,11 +8707,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     -- pick the first unfinished task we know how to do and do it
     function Q.work(quests)
         if Q.helper then return false end
+        quests = Q.SV.order(quests)
         for _, q in ipairs(quests) do
             if not q.complete then
                 for _, t in ipairs(q.tasks) do
                     local key = "t:" .. q.title .. ":" .. t.what
                     if not t.done and (Q.tried[key] or 0) < os.clock() then
+                        Q.SV.current, Q.SV.currentSince = key, os.clock()
                         local w = t.what:lower()
                         local verb, rest = w:match("^%s*(%a+)%s+%d*%s*(.-)%s*$")
                         local ok, how = false, nil
@@ -9010,6 +9012,144 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         Q.busy = false
     end
 
+
+    -- ---------- SUPERVISOR: notices when quests stall, unsticks, learns which tasks keep failing ----------
+    -- Signals: quest progress (counts in the panel), the character moving, the status text changing.
+    -- Idle (no progress + not moving/doing anything) or a pass that hangs -> recover: penalise that task
+    -- (backs off longer each time it fails), close windows, stop helpers, refresh and start something else.
+    Q.SV = {fails = {}, wins = {}, lastProg = os.clock(), lastMove = os.clock(), lastInfo = os.clock(),
+        busySince = nil, IDLE = 180, IDLE_HELPER = 420, HUNG = 480, recoveries = 0}
+    function Q.SV.fingerprint(quests)
+        local parts = {}
+        for _, q in ipairs(quests or {}) do
+            local c = {}
+            for _, t in ipairs(q.tasks or {}) do table.insert(c, tostring(t.count) .. (t.done and "!" or "")) end
+            table.insert(parts, q.title .. ":" .. table.concat(c, ","))
+        end
+        table.sort(parts)
+        return table.concat(parts, "|")
+    end
+    -- tasks that keep failing go last; ones that worked recently first
+    function Q.SV.order(quests)
+        local function score(q, t)
+            local k = "t:" .. q.title .. ":" .. t.what
+            return (Q.SV.fails[k] or 0) * 10 - (Q.SV.wins[k] or 0)
+        end
+        local out = {}
+        for i, q in ipairs(quests) do
+            local cp = {}
+            for k, v in pairs(q) do cp[k] = v end
+            local tasks = {}
+            for j, t in ipairs(q.tasks or {}) do tasks[j] = t end
+            table.sort(tasks, function(a, b)
+                local sa, sb = score(q, a), score(q, b)
+                if sa ~= sb then return sa < sb end
+                return false
+            end)
+            cp.tasks = tasks
+            local best = math.huge
+            for _, t in ipairs(tasks) do if not t.done then best = math.min(best, score(q, t)) end end
+            cp._score, cp._i = best, i
+            table.insert(out, cp)
+        end
+        table.sort(out, function(a, b) if a._score ~= b._score then return a._score < b._score end return a._i < b._i end)
+        return out
+    end
+    function Q.SV.closeAll()
+        pcall(function()
+            if Q.dialogueOpen() then
+                local c = Q.leaveChoice(Q.choices())
+                if c then Q.choose(c) end
+            end
+        end)
+        pcall(Q.closeMap)
+        pcall(FC.closeResult)
+        pcall(function()
+            for _, g in ipairs({"SantyShopGui", "AnvilGui", "PicnicBasketGui", "CookGui", "QuestBoardGui"}) do
+                local page = Q.guiFind("MainGui." .. g .. ".Page")
+                local close = page and (FC.find(page, "Header.Close") or FC.find(page, "Close"))
+                if close then FC.clickGui(close) AIOHUB.wait(0.2) end
+            end
+        end)
+        if player:GetAttribute("OpenPanel") then pcall(function() player:SetAttribute("OpenPanel", nil) end) end
+        local _, hum = X.getMyRoot()
+        if hum then pcall(function() hum:UnequipTools() end) end
+    end
+    function Q.SV.recover(why)
+        local SV = Q.SV
+        SV.recoveries = SV.recoveries + 1
+        local key = SV.current or (Q.helper and ("t:" .. Q.helper.quest .. ":" .. Q.helper.task))
+        log("Quest", "Supervisor: " .. why .. (key and (" while on '" .. key:sub(3) .. "'") or "") .. " -> refreshing, trying another quest", "warn")
+        if key then
+            SV.fails[key] = (SV.fails[key] or 0) + 1
+            local back = math.min(3600, 300 * 2 ^ (SV.fails[key] - 1)) -- 5, 10, 20, 40, 60 min
+            Q.tried[key] = os.clock() + back
+            Q.cant[key] = true -- doesn't hold up new quests meanwhile
+        end
+        pcall(Q.stopHelper)
+        SV.closeAll()
+        -- ask NPCs / the board again; other tasks get another go now
+        for k in pairs(Q.tried) do
+            local sk = tostring(k)
+            if sk:sub(1, 2) == "s:" or sk:sub(1, 2) == "f:" or sk == "board" or sk:sub(1, 3) == "in:" then Q.tried[k] = 0
+            elseif sk:sub(1, 2) == "t:" and sk ~= key and not SV.fails[sk] then Q.tried[k] = 0 end
+        end
+        if Scheduler.owner == "Quests" then Scheduler.release("Quests") end
+        Q.busy = false
+        SV.current, SV.lastProg, SV.lastMove, SV.lastInfo, SV.busySince = nil, os.clock(), os.clock(), os.clock(), nil
+        if Q.on then Q.startLoop() end -- fresh loop (the old one may be stuck inside a step)
+    end
+    function Q.SV.start()
+        local SV = Q.SV
+        SV.gen = (SV.gen or 0) + 1
+        local my = SV.gen
+        SV.lastProg, SV.lastMove, SV.lastInfo = os.clock(), os.clock(), os.clock()
+        AIOHUB.spawn(function()
+            local lastFp, lastPos, lastText = nil, nil, nil
+            while Q.on and SV.gen == my do
+                AIOHUB.wait(5)
+                local now = os.clock()
+                -- progress?
+                local okR, quests = pcall(Q.read)
+                if okR then
+                    local fp = SV.fingerprint(quests)
+                    if lastFp and fp ~= lastFp then
+                        SV.lastProg = now
+                        if SV.current then
+                            SV.wins[SV.current] = (SV.wins[SV.current] or 0) + 1
+                            SV.fails[SV.current] = nil
+                        end
+                    end
+                    lastFp = fp
+                end
+                -- moving / doing something?
+                local r = X.getMyRoot()
+                if r then
+                    if lastPos and (r.Position - lastPos).Magnitude > 4 then SV.lastMove = now end
+                    lastPos = r.Position
+                end
+                local txt = Q.info and Q.info.Text or ""
+                if txt ~= lastText then SV.lastInfo = now lastText = txt end
+                SV.busySince = Q.busy and (SV.busySince or now) or nil
+                -- another feature has the character (shards, presents...): not our idle
+                local others = Scheduler.owner and Scheduler.owner ~= "Quests" and Scheduler.owner ~= "Fishing" and Scheduler.owner ~= "Cooking"
+                if others or not (Q.workOn) then SV.lastProg = math.max(SV.lastProg, now - 60) end
+                local noProg = now - SV.lastProg
+                local still = now - SV.lastMove > 60 and now - SV.lastInfo > 60
+                if SV.busySince and now - SV.busySince > SV.HUNG then
+                    SV.recover("a step has been running for " .. math.floor(now - SV.busySince) .. "s")
+                    lastFp = nil
+                elseif Q.helper and noProg > SV.IDLE_HELPER then
+                    SV.recover(Q.helper.kind .. " made no progress for " .. math.floor(noProg / 60) .. " min")
+                    lastFp = nil
+                elseif not Q.helper and not others and noProg > SV.IDLE and still then
+                    SV.recover("idle " .. math.floor(noProg / 60) .. " min")
+                    lastFp = nil
+                end
+            end
+        end)
+    end
+
     function Q.refresh()
         Q.friendBtn.Text = Q.friendOn and "Bond: ON" or "Bond: OFF"
         Q.boardBtn.Text = Q.boardLvl > 0 and "Board: ON" or "Board: OFF"
@@ -9025,7 +9165,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         Q.refresh()
         if Q.on then
             log("Quest", "Auto quests on", "ok")
-            AIOHUB.spawn(function()
+            Q.startLoop()
+        end
+    end)
+    function Q.startLoop()
+            if Q.loopThread then pcall(task.cancel, Q.loopThread) Q.loopThread = nil end
+            Q.loopThread = AIOHUB.spawn(function()
                 while Q.on do
                     -- something finished while a helper runs: stop it and go hand it in
                     if Q.helper and #Q.readyList(Q.read()) > 0 then
@@ -9051,8 +9196,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     end
                 end
             end)
-        end
-    end)
+            Q.SV.start()
+    end
     AIOHUB.on(Q.friendBtn.MouseButton1Click, function()
         Q.friendOn = not Q.friendOn
         Q.refresh()
