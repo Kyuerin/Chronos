@@ -5301,9 +5301,9 @@ local petNowBtn = pButton("Collect now", 3, 52, 107)
 pLabel("Match", -110, 84, 40, 26)
 local petWordsBox = pBox("collect, poop, dropping, dung, gather, produce", -68, 84, 110, 26)
 pLabel("Every (s)", 44, 84, 36, 26, 10)
-local petEveryBox = pBox("5", 80, 84, 30, 26)
+local petEveryBox = pBox("30", 80, 84, 30, 26)
 petWordsBox.TextXAlignment = Enum.TextXAlignment.Left
-local petInfo = pLabel("Collects your animals' produce every 5 seconds (and with Collect now).", -110, 112, 220, 26, 10)
+local petInfo = pLabel("Every 30s: pauses the farm, collects all droppings (3s), farm resumes.", -110, 112, 220, 26, 10)
 
 -- SHOP
 header("Auto Buy", 144)
@@ -10743,28 +10743,27 @@ local function startPets()
     local my = petLoopId
     updatePageUI()
     AIOHUB.spawn(function()
-        local lastFull = 0
         while petCollect and my == petLoopId do
-            -- 1) remote collect: no waiting for the farm, it doesn't touch the character
-            local ok, sent = pcall(collectPets, true)
-            if not ok then log("Pets", "Remote collect failed: " .. tostring(sent), "err") sent = 0 end
-            -- 2) drops waiting (the server refuses far-away collects) or a minute gone by: the full pass.
-            --    It cuts in front of the farm like presents do: the farm hands over at its next step,
-            --    we hop to the drops and back, then the farm carries on.
-            local due = (tonumber(sent) or 0) > 0 or os.clock() - lastFull > 60
-            -- only cuts in front of the farm (quests / zone hunter etc. aren't interrupted)
+            -- every N seconds (default 30): stop the farm, spam collect for 3s until nothing's left, farm resumes.
+            -- Only the farm is paused; quests / zone hunter etc. aren't interrupted.
             local o = Scheduler.owner
-            if due and (o == nil or o == "Farm" or o == "Pets") and (not Scheduler.priority or Scheduler.priority == "Pets") then
-                Scheduler.priority = "Pets"
-                if Scheduler.acquire("Pets", 90) then
-                    lastFull = os.clock()
-                    local okF, errF = pcall(collectPets)
+            if (o == nil or o == "Farm" or o == "Pets") and (not Scheduler.priority or Scheduler.priority == "Pets") then
+                local wasFarming = farming
+                if wasFarming then stopFarm() AIOHUB.wait(0.3) end
+                if Scheduler.acquire("Pets", 10) then
+                    local okF, errF = pcall(collectPets) -- message + prompts + hop to far ones
                     if not okF then log("Pets", "Collect failed: " .. tostring(errF), "err") end
+                    local t0 = os.clock()
+                    while petCollect and os.clock() - t0 < 3 do
+                        local okR, n = pcall(collectPets, true)
+                        if okR and (tonumber(n) or 0) == 0 then break end -- all collected
+                        AIOHUB.wait(0.2)
+                    end
                     Scheduler.release("Pets")
                 end
-                if Scheduler.priority == "Pets" then Scheduler.priority = nil end
+                if wasFarming and not farming then startFarm() end
             end
-            local every = math.max(tonumber(petEveryBox.Text) or 5, 2) -- seconds (2s minimum)
+            local every = math.max(tonumber(petEveryBox.Text) or 30, 5) -- seconds (5s minimum)
             local t0 = os.clock()
             while petCollect and my == petLoopId and os.clock() - t0 < every do AIOHUB.wait(1) end
         end
