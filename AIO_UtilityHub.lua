@@ -7803,6 +7803,62 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         return bought > 0 or not st or st.done
     end
 
+    -- ---------- PET TASKS: "Collect 5 animal produce" / "Feed your pets 4 times" (both only work AT the farm) ----------
+    function Q.goFarm()
+        if Q.inCave() then Q.leaveCave() end
+        local mods, pens = farmExtras.QF.petPens()
+        local r = X.getMyRoot()
+        local near = false
+        for _, p in ipairs(pens or {}) do
+            if r and p.floor and (p.floor.Position - r.Position).Magnitude < 150 then near = true end
+        end
+        if not near then Q.travel("Farm") AIOHUB.wait(1) end
+        return mods, pens
+    end
+    function Q.doCollectProduce(q, t)
+        Q.goFarm()
+        Q.info.Text = "At the farm collecting animal produce for " .. q.title
+        local t0, before = os.clock(), (Q.taskState(q, t) or {}).count
+        while (Q.on or Q.manual) and os.clock() - t0 < 240 do
+            local st = Q.taskState(q, t)
+            if not st or st.done then break end
+            pcall(farmExtras.collectPets)       -- message + prompts + hop to each drop
+            for _ = 1, 10 do pcall(farmExtras.collectPets, true) AIOHUB.wait(0.3) end
+            AIOHUB.wait(3) -- animals drop every so often: stay at the farm
+        end
+        local st = Q.taskState(q, t)
+        local moved = not st or st.done or st.count ~= before
+        if not moved then Q.cant["t:" .. q.title .. ":" .. t.what] = true end -- no drops coming: don't hold up other quests
+        return moved
+    end
+    function Q.doFeedPets(q, t)
+        local mods, pens = Q.goFarm()
+        if not (mods and mods.Remote) then return false end
+        local food, count = nil, 0
+        pcall(function()
+            local crops = game:GetService("HttpService"):JSONDecode(player.Data.Crops.Value)
+            for n, c in pairs(crops) do c = tonumber(c) or 0 if c > count then food, count = n, c end end
+        end)
+        if not food then log("Quest", t.what .. ": no crops to feed with", "warn") return false end
+        local fed = 0
+        for _, p in ipairs(pens or {}) do
+            for _, e in ipairs(p.entries or {}) do
+                if not (Q.on or Q.manual) then break end
+                local st = Q.taskState(q, t)
+                if not st or st.done then return true end
+                if type(e) == "table" and e.Kind == "Pet" and e.Id then
+                    X.STP.tp(p.floor.Position + Vector3.new(0, 3, 0))
+                    pcall(mods.Remote.Fire, "FeedPicked", p.index, {e.Id}, food, 1)
+                    fed = fed + 1
+                    AIOHUB.wait(0.8)
+                end
+            end
+        end
+        log("Quest", string.format("%s: fed %d pet(s) with %s", t.what, fed, food), fed > 0 and "ok" or "warn")
+        local st = Q.taskState(q, t)
+        return fed > 0 or not st or st.done
+    end
+
     -- ---------- MISSING INGREDIENTS: get it first (fish it / grow it / cook it), then cook ----------
     -- plain = quest dish: only plain ingredients count (quests don't take the Golden version)
     function Q.missingFor(dish, n, plain)
@@ -8711,10 +8767,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             Q.tried[key] = os.clock() + 600
                             log("Quest", t.what .. ": picked up when Santa flies over (Gifts: on), waiting", "info")
                         elseif verb == "collect" and (w:find("produce", 1, true) or w:find("egg", 1, true) or w:find("milk", 1, true)) then
+                            -- drops can only be collected at the farm: go there and collect
                             how = "pets"
-                            Q.cant[key] = true
-                            Q.tried[key] = os.clock() + 600
-                            log("Quest", t.what .. ": your pets' drops count (Pets: ON collects them), waiting", "info")
+                            ok = Q.doCollectProduce(q, t)
+                        elseif verb == "feed" and (w:find("pet", 1, true) or w:find("animal", 1, true)) then
+                            how = "pets"
+                            ok = Q.doFeedPets(q, t)
                         elseif verb == "visit" then
                             how = "visit"
                             local place = (rest or ""):gsub("^the%s+", "")
@@ -9437,7 +9495,9 @@ end
 local noPetLogTime = 0
 local collectPetsByPrompt
 local shopModule -- defined further down (Auto Buy), used here too
-local function collectPets(remoteOnly)
+local collectPets
+function farmExtras.collectPets(remoteOnly) return collectPets(remoteOnly) end
+collectPets = function(remoteOnly)
     -- remoteOnly = just send the collect message for every drop (no moving, no tool change),
     --              safe to run while the farm or anything else has the character
     -- Pet droppings live in your data: Data.PenDrops = {Drops = {[penIndex] = {{Id, Name, X, Z}, ...}}}
