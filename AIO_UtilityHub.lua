@@ -6121,9 +6121,23 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local want = FC.recipeBox.Text:lower():match("^%s*(.-)%s*$")
         local right = page:FindFirstChild("Right")
         local shown = right and right:FindFirstChild("ItemName")
-        local function shownIs() return shown and shown.Text:lower() == want end
+        local base = want:gsub("^golden%s+", "")
+        FC.noGold = FC.noGold or {}
+        -- a plain recipe name also takes its Golden version (golden ingredients come first),
+        -- unless we ran out of the golden ingredient for it ("Need 1 more Golden ...")
+        local function shownIs()
+            local t = shown and shown.Text:lower() or ""
+            if want:find("^golden") then return t == want end
+            return t == base or (t == "golden " .. base and not FC.noGold[base])
+        end
+        local function goldStar()
+            for _, n in ipairs(right and right:GetChildren() or {}) do
+                local gold = FC.find(n, "Row.GoldSlot.Gold")
+                if gold and FC.vis(gold) then return gold end
+            end
+            return nil
+        end
         if want ~= "" and not shownIs() then
-            local base = want:gsub("^golden%s+", "")
             local list = FC.find(page, "Left.List")
             local entry = nil
             for _, e in ipairs(list and list:GetChildren() or {}) do
@@ -6143,15 +6157,26 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             AIOHUB.wait(0.35)
             -- golden version: switch the gold star on the ingredient that has one
             if not shownIs() and want:find("^golden") and right then
-                for _, n in ipairs(right:GetChildren()) do
-                    local gold = FC.find(n, "Row.GoldSlot.Gold")
-                    if gold and FC.vis(gold) then FC.clickGui(gold) AIOHUB.wait(0.35) break end
-                end
+                local gold = goldStar()
+                if gold then FC.clickGui(gold) AIOHUB.wait(0.35) end
+            end
+            -- shows Golden but we're out of the golden ingredient: star off again (plain version)
+            if not shownIs() and shown and shown.Text:lower() == "golden " .. base then
+                local gold = goldStar()
+                if gold then FC.clickGui(gold) AIOHUB.wait(0.35) end
             end
             if not shownIs() then
                 FC.cookInfo.Text = "Couldn't select '" .. FC.recipeBox.Text .. "' (cookbook shows '" .. (shown and shown.Text or "?") .. "')."
                 FC.cookFail = "couldn't select it (locked?)"
                 return false
+            end
+        end
+        if want ~= "" and not want:find("^golden") and not FC.noGold[base] and shown and shown.Text:lower() == base then
+            local gold = goldStar()
+            if gold then
+                FC.clickGui(gold)
+                AIOHUB.wait(0.35)
+                if shown.Text:lower() ~= "golden " .. base then FC.clickGui(gold) AIOHUB.wait(0.35) end -- didn't turn golden: undo
             end
         end
         local cook = right and FC.find(right, "CookSlot.Cook")
@@ -7595,7 +7620,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             if type(r) == "table" and type(r.Name) == "string" and r.Name:lower() == dish:lower() and type(r.Needs) == "table" then
                 for _, need in ipairs(r.Needs) do
                     local want = (tonumber(need.Count) or 1) * (n or 1)
-                    local have = bag[need.Name] or 0
+                    local have = math.max(bag[need.Name] or 0, bag["Golden " .. tostring(need.Name)] or 0)
                     if need.Kind == "Ore" or need.Kind == "Material" then have = math.max(have, Q.matCount(need.Name, need.Kind)) end
                     if have < want then return need.Name, want - have, need.Kind end
                 end
@@ -7603,7 +7628,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         -- the game told us ("Need 1 more Bamboo Shoot")
         local cn = FC.cookNeed
-        if cn and cn.dish:lower() == dish:lower() and os.clock() - cn.at < 1800 and (bag[cn.name] or 0) < cn.have + cn.n then
+        if cn and cn.dish:lower():gsub("^golden%s+", "") == dish:lower():gsub("^golden%s+", "") and os.clock() - cn.at < 1800 and (bag[cn.name] or 0) < cn.have + cn.n then
             return cn.name, cn.have + cn.n - (bag[cn.name] or 0)
         end
         return nil
@@ -7934,7 +7959,8 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
     end
     -- cook n of one dish at Florencia's stove; true if they came out
     function Q.cookDish(name, n)
-        local before = Q.bagCounts()[name] or 0
+        local function made() local b = Q.bagCounts() return (b[name] or 0) + (name:find("^Golden ") and 0 or (b["Golden " .. name] or 0)) end
+        local before = made()
         FC.cookFail = nil
         FC.recipeBox.Text = name
         FC.dishBox.Text = tostring(n)
@@ -7946,7 +7972,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if FC.cooking then FC.toggleCook() end
         AIOHUB.wait(0.5)
         pcall(FC.closeResult)
-        return (Q.bagCounts()[name] or 0) > before
+        return made() > before
     end
     -- "Present: Would love one!": hold a Christmas Gift and pick "Here, this is for you!"
     function Q.givePresents()
@@ -8813,6 +8839,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                     local t = d.Parent and d.Text:gsub("<[^>]->", "") or ""
                     if t ~= "" then TR.add("POPUP", t) end
                     local n, item = t:match("^Need (%d+) more (.-)%s*$")
+                    if n and item:find("^Golden ") and FC.recipeBox then
+                        FC.noGold = FC.noGold or {}
+                        FC.noGold[(FC.recipeBox.Text:lower():match("^%s*(.-)%s*$") or ""):gsub("^golden%s+", "")] = true
+                        n = nil -- not really missing: cook the plain version instead
+                    end
                     if n and FC.recipeBox then
                         FC.cookNeed = {dish = FC.recipeBox.Text, name = item, n = tonumber(n), at = os.clock(),
                             have = (FC.Q and FC.Q.bagCounts and FC.Q.bagCounts()[item]) or 0}
