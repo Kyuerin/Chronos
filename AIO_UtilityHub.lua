@@ -7190,12 +7190,37 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         end
         return nil
     end
+    -- "epic+ ore" / "rare ore" -> its rank (nil = not a rarity)
+    function Q.oreTier(item)
+        local word = item:lower():match("^(%a+)%+?%s*ores?$") or item:lower():match("^(%a+)%+$")
+        return word and Q.RANK[(word:gsub("^%l", string.upper))] or nil
+    end
     -- rock type (lowercase) -> drop weight for that ore; its own "<Ore> Rock" counts most
     function Q.oreWeights(oreName)
         Q.owCache = Q.owCache or {}
         if Q.owCache[oreName] then return Q.owCache[oreName] end
         local mc = Q.meta("MiningConfig")
         local w = {}
+        local tier = Q.oreTier(oreName)
+        if tier then
+            -- "epic+ ore": every ore of that rarity or better counts
+            for _, r in pairs(mc and mc.Rocks or {}) do
+                if type(r) == "table" and r.Name and type(r.Weights) == "table" then
+                    local good, all = 0, 0
+                    for k, v in pairs(r.Weights) do
+                        local oi, n = Q.oreInfo(tostring(k)), tonumber(v) or 0
+                        all = all + n
+                        if oi and (Q.RANK[tostring(oi.Rarity)] or 0) >= tier then good = good + n end
+                    end
+                    if good > 0 then w[tostring(r.Name):lower()] = 100 * good / all end
+                end
+            end
+            for _, o in pairs(mc and mc.Ores or {}) do
+                if type(o) == "table" and o.Rock and (Q.RANK[tostring(o.Rarity)] or 0) >= tier then w[tostring(o.Rock):lower()] = 100 end
+            end
+            Q.owCache[oreName] = w
+            return w
+        end
         for _, r in pairs(mc and mc.Rocks or {}) do
             if type(r) == "table" and r.Name and type(r.Weights) == "table" then
                 for k, v in pairs(r.Weights) do
@@ -7224,7 +7249,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 wgt = ow[rt] or ow[tostring(m.Name):lower()] or 0
                 -- already showing what's inside (mined halfway) and it's something else: skip it
                 local inside = m:GetAttribute("Ore") or m:GetAttribute("Inside") or m:GetAttribute("Revealed")
-                if type(inside) == "string" and inside:lower() ~= oreName and not inside:lower():find(oreName, 1, true) then wgt = 0 end
+                local tier = Q.oreTier(oreName)
+                if tier then
+                    local oi = type(inside) == "string" and Q.oreInfo(inside)
+                    if oi then wgt = (Q.RANK[tostring(oi.Rarity)] or 0) >= tier and 100 or 0 end
+                elseif type(inside) == "string" and inside:lower() ~= oreName and not inside:lower():find(oreName, 1, true) then wgt = 0 end
                 match = wgt > 0
             end
             if m:IsA("Model") and match and (tonumber(m:GetAttribute("HP")) or 1) > 0 then
@@ -7236,11 +7265,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             -- only the rocks with the best odds among what's around us
             local r = X.getMyRoot()
             local best = 0
+            local function near(e) return not r or (e.cf.Position - r.Position).Magnitude < 600 end
             for _, e in ipairs(list) do
-                if not r or (e.cf.Position - r.Position).Magnitude < 600 then best = math.max(best, e.w) end
+                if near(e) then best = math.max(best, e.w) end
             end
             local keep = {}
-            for _, e in ipairs(list) do if e.w >= best * 0.4 then table.insert(keep, e) end end
+            for _, e in ipairs(list) do if e.w >= best * 0.4 and (best == 0 or near(e)) then table.insert(keep, e) end end
             list = keep
         end
         return list
@@ -7815,16 +7845,96 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not near then Q.travel("Farm") AIOHUB.wait(1) end
         return mods, pens
     end
+    -- droppings lying in your pens (of one kind, or all)
+    function Q.dropCount(name)
+        local ok, d = pcall(function() return game:GetService("HttpService"):JSONDecode(player.Data.PenDrops.Value) end)
+        local n = 0
+        for _, drops in pairs(ok and type(d) == "table" and type(d.Drops) == "table" and d.Drops or {}) do
+            for _, e in ipairs(type(drops) == "table" and drops or {}) do
+                if type(e) == "table" and (not name or e.Name == name) then n = n + 1 end
+            end
+        end
+        return n
+    end
+    -- ---------- CRAFT: "Craft 3 items" / "Craft a Stone Pickaxe" at Poka's workbench (Smithy) ----------
+    function Q.doCraft(q, t, item)
+        local cfg = Q.meta("CraftingConfig")
+        local mods = farmExtras.QF.petPens()
+        if not (cfg and mods and mods.Remote) then return false end
+        local data = player:FindFirstChild("Data")
+        local money = data and data:FindFirstChild("Crackles") and tonumber(data.Crackles.Value) or 0
+        local low = item:lower():gsub("^an?%s+", "")
+        local any = low == "" or low:find("^items?$") ~= nil or low:find("^any") ~= nil
+        local list = {}
+        for _, r in ipairs(cfg.Recipes or {}) do
+            local okK, known = pcall(cfg.Known, data, r)
+            local cost = tonumber(r.Crackles) or 0
+            local match
+            -- "items": decorations only, so no wooden pickaxe/sword/scythe ends up being used instead of your good one
+            if any then match = r.Kind == "Build" and cost <= 300
+            else match = r.Name:lower() == low or r.Name:lower() == (low:gsub("s$", "")) end
+            if match and (not okK or known) and cost <= money * 0.25 then
+                local short = 0
+                for _, nd in ipairs(r.Needs or {}) do
+                    local have = (nd.Kind == "Ore" or nd.Kind == "Material") and Q.matCount(nd.Name, nd.Kind) or Q.bagCounts()[nd.Name] or 0
+                    short = short + math.max(0, nd.Count - have)
+                end
+                table.insert(list, {r = r, cost = cost, short = short})
+            end
+        end
+        table.sort(list, function(a, b) if a.short ~= b.short then return a.short < b.short end return a.cost < b.cost end)
+        if #list == 0 then log("Quest", t.what .. ": no recipe you know and can afford", "warn") return false end
+        local made, start = 0, (Q.taskState(q, t) or {}).count
+        for i = 1, math.min(#list, 4) do
+            local r = list[i].r
+            for _ = 1, 10 do
+                local st = Q.taskState(q, t)
+                if not (Q.on or Q.manual) or not st or st.done then return true end
+                local ready = true
+                for _, nd in ipairs(r.Needs or {}) do
+                    if nd.Kind == "Ore" or nd.Kind == "Material" then
+                        if Q.matCount(nd.Name, nd.Kind) < nd.Count then
+                            log("Quest", t.what .. ": getting " .. nd.Count .. " " .. nd.Name .. " for a " .. r.Name, "info")
+                            ready = Q.mineFor(nd.Name, nd.Kind, nd.Count, 240) and ready
+                        end
+                    elseif (Q.bagCounts()[nd.Name] or 0) < nd.Count then ready = false end
+                end
+                if not ready then break end
+                -- stand at the workbench
+                local function bench()
+                    for _, d in ipairs(workspace:GetDescendants()) do
+                        if d:IsA("ProximityPrompt") and d.ObjectText == "Workbench" and d.ActionText == "Craft" then return d end
+                    end
+                end
+                if Q.inCave() then Q.leaveCave() end
+                local pr = bench()
+                if not pr then Q.travel("Smithy") AIOHUB.wait(1) pr = bench() end
+                if not pr then log("Quest", "Craft: couldn't find the workbench", "warn") return made > 0 end
+                Q.info.Text = "Crafting " .. r.Name .. " for " .. q.title
+                Q.goTo(pr)
+                pcall(mods.Remote.Fire, "Craft", r.Name)
+                AIOHUB.wait(2)
+                local s2 = Q.taskState(q, t)
+                if s2 and s2.count == st.count and not s2.done then
+                    log("Quest", "Craft: " .. r.Name .. " didn't count, trying something else", "warn")
+                    break
+                end
+                made = made + 1
+                log("Quest", "Crafted " .. r.Name .. " for " .. q.title, "ok")
+            end
+        end
+        local st = Q.taskState(q, t)
+        return made > 0 or not st or st.done or st.count ~= start
+    end
     function Q.doCollectProduce(q, t)
         Q.goFarm()
         Q.info.Text = "At the farm collecting animal produce for " .. q.title
-        local t0, before = os.clock(), (Q.taskState(q, t) or {}).count
-        while (Q.on or Q.manual) and os.clock() - t0 < 240 do
+        local before = (Q.taskState(q, t) or {}).count
+        for _ = 1, 3 do
             local st = Q.taskState(q, t)
-            if not st or st.done then break end
-            pcall(farmExtras.collectPets)       -- message + prompts + hop to each drop
-            for _ = 1, 10 do pcall(farmExtras.collectPets, true) AIOHUB.wait(0.3) end
-            AIOHUB.wait(3) -- animals drop every so often: stay at the farm
+            if not (Q.on or Q.manual) or not st or st.done or Q.dropCount() == 0 then break end
+            pcall(farmExtras.collectPets) -- message + hop to each dropping
+            AIOHUB.wait(1)
         end
         local st = Q.taskState(q, t)
         local moved = not st or st.done or st.count ~= before
@@ -7886,6 +7996,12 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         local kind, base = Q.itemKind(name)
         local tt = {what = t.what, left = short, done = false}
         local ok
+        if Q.produceSource(name) then
+            -- Goat Milk, Duck Egg, Bamboo Shoot...: an animal drops it, no use fishing for it
+            local placed, why = Q.doProduce(q, t, name)
+            if not placed then Q.cant["t:" .. q.title .. ":" .. t.what] = true end
+            return placed, why
+        end
         if nkind == "Ore" or nkind == "Material" then
             ok = Q.mineFor(name, nkind, Q.matCount(name, nkind) + short)
             return ok
@@ -8427,6 +8543,17 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
         if not species then return false, "unknown" end
         local label = (mutation and (mutation .. " ") or "") .. species
         local key = "t:" .. q.title .. ":" .. t.what
+        -- one is already lying in a pen: pick it up
+        local lying = Q.dropCount(real)
+        if lying > 0 then
+            Q.goFarm()
+            pcall(farmExtras.collectPets)
+            AIOHUB.wait(1)
+            if Q.dropCount(real) < lying then
+                log("Quest", t.what .. ": picked up " .. real .. " from your pens", "ok")
+                return true
+            end
+        end
         -- already placed by us, or by you: just wait for drops
         for _, pp in pairs(Q.penPets) do
             if pp.key == key then return false, "wait" end
@@ -8601,7 +8728,13 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             end
                         end
                         -- 2) replant that seed on the same tiles, and on empty tiles if we have too few
-                        local need = math.max(1, math.min(t.left or 1, 8))
+                        local left = t.left or 1
+                        if planting then
+                            local st = Q.taskState(q, t) -- count now, not when the helper started
+                            if not st or st.done then return end
+                            left = st.left or left
+                        end
+                        local need = math.max(1, math.min(left, 8))
                         local plant = {}
                         for _, tl in ipairs(cut) do table.insert(plant, tl) end
                         local growing = #mine - #cut
@@ -8613,21 +8746,45 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         end
                         -- 3) no room: harvest just enough grown crops of other kinds to free tiles
                         local short = planting and (need - #plant) or (need - growing - #plant)
-                        if short > 0 and #mine == 0 and farmExtras.SAME.hasSeed(extra) then
-                            local freed = 0
+                        local seed = farmExtras.SAME.hasSeed(extra)
+                        if short > 0 and (planting or (#mine == 0 and seed)) then
+                            h.noFree = h.noFree or {}
+                            local freed, names = 0, {}
                             for _, tl in ipairs(tiles) do
                                 if freed >= short or Q.helper ~= h then break end
-                                if tl.name and tl.name:lower() ~= want and tl.ready and tl.kind ~= "Sprinkler"
-                                    and farmExtras.QF.harvest(tl) then
-                                    table.insert(plant, tl)
+                                local nm = tl.name and tl.name:lower()
+                                -- no seed left: only that crop itself (harvesting it can give seeds back)
+                                if nm and tl.ready and tl.kind ~= "Sprinkler" and not h.noFree[nm] and (nm == want or seed)
+                                    and (planting or nm ~= want) and farmExtras.QF.harvest(tl) then
                                     freed = freed + 1
+                                    names[tl.pen.index .. ":" .. tl.cell] = nm
                                 end
                             end
-                            if freed > 0 then log("Quest", string.format("Gardens full: harvested %d other crop(s) to make room for %s", freed, extra)) end
+                            if freed > 0 then
+                                log("Quest", string.format("Gardens full: harvested %d crop(s) to make room for %s", freed, extra))
+                                AIOHUB.wait(0.5)
+                                -- only tiles that are really empty now (crops that grow back keep their tile)
+                                for _, tl in ipairs(farmExtras.QF.tiles(mods, pens)) do
+                                    local nm = names[tl.pen.index .. ":" .. tl.cell]
+                                    if nm and not tl.name then table.insert(plant, tl)
+                                    elseif nm then h.noFree[nm] = true end
+                                end
+                            elseif not seed and #plant == 0 and planting then
+                                log("Quest", t.what .. ": no " .. extra .. " Seed left and none grown to harvest, doing other quests", "warn")
+                                local key = "t:" .. q.title .. ":" .. t.what
+                                Q.tried[key] = os.clock() + 1200
+                                Q.cant[key] = true
+                                Q.stopHelper()
+                                return
+                            elseif planting and not warned then
+                                log("Quest", "Gardens full and nothing grown to clear for " .. extra .. ", waiting", "info")
+                                warned = true
+                            end
                         end
                         if #plant > 0 and Q.helper == h then
                             AIOHUB.wait(0.5)
                             local n, why = farmExtras.QF.plant(mods, extra, plant)
+                            if planting then AIOHUB.wait(1.5) end -- let the quest count catch up
                             if why then
                                 if not warned then log("Quest", "Can't plant " .. extra .. ": " .. why, "warn") warned = true end
                             else
@@ -8734,6 +8891,11 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                             if li == "ore" or li == "ores" or li == "rock" or li == "rocks" or li:find("^any") or li == "" then
                                 -- "Mine 40 ore": go to the mines and mine everything there
                                 rk, rcave = "any", true
+                            elseif Q.oreTier(item) then
+                                -- "Mine 15 Epic+ ore": best odds are in the deep mine
+                                rk, rcave = "ore:" .. li, true
+                                Q.goCave(Q.oreTier(item) >= 4)
+                                AIOHUB.wait(2)
                             else
                                 local oi = Q.oreInfo(item)
                                 if oi and not Q.rockKind(item) then
@@ -8775,6 +8937,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                         elseif verb == "feed" and (w:find("pet", 1, true) or w:find("animal", 1, true)) then
                             how = "pets"
                             ok = Q.doFeedPets(q, t)
+                        elseif verb == "craft" then
+                            how = "craft"
+                            ok = Q.doCraft(q, t, rest or "")
+                            if not ok then Q.cant[key] = true end
                         elseif verb == "visit" then
                             how = "visit"
                             local place = (rest or ""):gsub("^the%s+", "")
@@ -8973,9 +9139,10 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
             local pretty = name:gsub("^%l", string.upper)
             -- the mark over their head: grey ? = already on their quest, ! = new one
             local mark = Q.mark(pretty)
-            local wantSide = not hasSide[name] and mark ~= "active" and mark ~= "done"
+            local wantSide = not hasSide[name] and mark ~= "active" and mark ~= "done" and (Q.tried["no:" .. name] or 0) < os.clock()
                 and (mark == "offer" or (Q.tried["s:" .. name] or 0) < os.clock())
             local wantFriend = Q.friendOn and not hasFriend[name] and (Q.tried["f:" .. name] or 0) < os.clock()
+                and (Q.tried["gate:" .. name] or 0) < os.clock()
             if wantSide or wantFriend then
                 Q.info.Text = "Asking " .. pretty .. " for a quest..."
                 local _, got = Q.talk(pretty, {side = wantSide, friend = wantFriend})
@@ -8983,10 +9150,22 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 -- nothing offered of a kind: leave that kind alone for 5 minutes
                 if wantSide then Q.tried["s:" .. name] = os.clock() + (got.side and 30 or 300) end
                 if wantFriend then Q.tried["f:" .. name] = os.clock() + (got.friend and 30 or 900) end
+                -- asked, but no quest came of it ("I've taught you every recipe"): don't ask again for 30 min,
+                -- whatever the ! over their head says
+                if wantSide and got.side then
+                    AIOHUB.wait(1)
+                    local new = false
+                    for _, q2 in ipairs(Q.read()) do if q2.kind == "side" and q2.giver:lower() == name then new = true end end
+                    if not new then
+                        Q.tried["no:" .. name] = os.clock() + 1800
+                        log("Quest", pretty .. " has no new side quest right now, asking again in 30 min", "info")
+                    end
+                end
                 did = did + 1
                 -- friendship quest locked behind hearts: skip asking for a while, have a picnic instead (more hearts)
                 if got.gated then
                     Q.tried["f:" .. name] = os.clock() + 3600
+                    Q.tried["gate:" .. name] = os.clock() + 3600 -- (the supervisor's refresh doesn't clear this one)
                     log("Quest", pretty .. "'s next friendship quest needs ♥" .. got.gated .. ", having a picnic instead", "info")
                     if (Q.tried["pic:" .. name] or 0) < os.clock() then
                         Q.tried["pic:" .. name] = os.clock() + 3600
@@ -9136,7 +9315,7 @@ do -- FARM SUB-TABS + EVENTS PAGE (own scope keeps the local count down)
                 if others or not (Q.workOn) then SV.lastProg = math.max(SV.lastProg, now - 60) end
                 local noProg = now - SV.lastProg
                 local still = now - SV.lastMove > 60 and now - SV.lastInfo > 60
-                if SV.busySince and now - SV.busySince > SV.HUNG then
+                if SV.busySince and now - SV.busySince > SV.HUNG and (now - SV.lastMove > 60 or now - SV.busySince > 1500) then
                     SV.recover("a step has been running for " .. math.floor(now - SV.busySince) .. "s")
                     lastFp = nil
                 elseif Q.helper and noProg > SV.IDLE_HELPER then
@@ -9688,7 +9867,8 @@ collectPets = function(remoteOnly)
         end
         if sent > 0 then
             petInfo.Text = string.format("Collected %d dropping(s) at %s (remote).", sent, os.date("%H:%M:%S"))
-            log("Pets", string.format("Sent collect for %d dropping(s)", sent), "ok")
+            if farmExtras.lastSent ~= sent then log("Pets", string.format("Sent collect for %d dropping(s)", sent), "ok") end
+            farmExtras.lastSent = sent
         else
             petInfo.Text = "No droppings right now (" .. os.date("%H:%M:%S") .. ")."
         end
@@ -9817,6 +9997,45 @@ collectPets = function(remoteOnly)
                 hopped = hopped + 1
                 AIOHUB.wait(0.1)
             end
+        end
+        local r = X.getMyRoot()
+        if home and r then
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.CFrame = home
+        end
+        AIOHUB.wait(0.5)
+    end
+
+    -- 4) the server only accepts a collect within ProduceConfig.Reach (20 studs) of the dropping: go stand
+    --    next to the ones still in your data (their spot = pen floor + X/Z) and send it from there
+    local far = {}
+    for penKey, drops in pairs(readDrops()) do
+        local fcf = floors[tonumber(penKey)]
+        for _, d in ipairs(type(drops) == "table" and fcf and drops or {}) do
+            if type(d) == "table" and type(d.Id) == "string" then
+                table.insert(far, {pen = tonumber(penKey), id = d.Id, pos = (fcf * CFrame.new(tonumber(d.X) or 0, 0, tonumber(d.Z) or 0)).Position})
+            end
+        end
+    end
+    if #far > 0 then
+        local r0 = X.getMyRoot()
+        local home = r0 and r0.CFrame
+        while #far > 0 do
+            local spot = far[1].pos
+            local r = X.getMyRoot()
+            if not r then break end
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.CFrame = CFrame.new(spot + Vector3.new(0, 3, 0))
+            AIOHUB.wait(0.35) -- let the server see you there
+            for i = #far, 1, -1 do
+                if (far[i].pos - spot).Magnitude < 14 then
+                    pcall(rmX.Fire, "ProduceAction", "Collect", far[i].pen, far[i].id)
+                    hopped = hopped + 1
+                    table.remove(far, i)
+                    AIOHUB.wait(0.04)
+                end
+            end
+            AIOHUB.wait(0.25)
         end
         local r = X.getMyRoot()
         if home and r then
@@ -11314,7 +11533,7 @@ local function startPets()
             -- every N seconds (default 30): stop the farm, spam collect for 3s until nothing's left, farm resumes.
             -- Only the farm is paused; quests / zone hunter etc. aren't interrupted.
             local o = Scheduler.owner
-            if (o == nil or o == "Farm" or o == "Pets") and (not Scheduler.priority or Scheduler.priority == "Pets") then
+            if not game:GetService("Lighting"):GetAttribute("InCave") and (o == nil or o == "Farm" or o == "Pets") and (not Scheduler.priority or Scheduler.priority == "Pets") then
                 local wasFarming = farming
                 if wasFarming then stopFarm() AIOHUB.wait(0.3) end
                 if Scheduler.acquire("Pets", 10) then
